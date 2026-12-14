@@ -2,13 +2,18 @@
   "name": "guarded-feed",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test scripts/*.test.mjs",
     "setup": "node scripts/setup.mjs --references",
     "publisher": "node scripts/publisher.mjs",
     "e2e": "node scripts/e2e.mjs",
     "blend": "node scripts/blend.mjs",
-    "blend-demo": "node scripts/blend-demo.mjs"
+    "blend-demo": "node scripts/blend-demo.mjs",
+    "faucet": "node scripts/faucet.mjs",
+    "start": "node web/server.mjs"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0"

@@ -13,3 +13,6 @@ node_modules
 
 # Written by every test run
 test_snapshots
+
+# Local preview settings
+.claude

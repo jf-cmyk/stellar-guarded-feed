@@ -4,14 +4,14 @@
 // Needs the test signer (the price fall is simulated) and both setup.mjs and blend.mjs.
 //
 //   node scripts/blend-demo.mjs [--fill]    --fill also waits for the auction and fills it (about 20 minutes)
-import { Asset, BASE_FEE, contract, Horizon, Keypair, Networks, Operation, rpc, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Asset, rpc } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { newAccount, send, USDC } from "./account.mjs";
 import { connect, round, setSimulated } from "./publisher.mjs";
 
 const root = new URL("../", import.meta.url);
-const USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
 const UNIT = 10_000_000n;
 const [SUPPLY, SUPPLY_COLLATERAL, BORROW, REPAY, FILL_LIQUIDATION] = [0, 2, 4, 5, 6];
 const deployment = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
@@ -24,31 +24,14 @@ const { client: feed, options, feeds } = context;
 const aapl = feeds.find((f) => f.symbol === "AAPL");
 const aaplToken = deployment.tokens.AAPL;
 const AAPLX = new Asset("AAPLx", deployment.admin);
-const horizon = new Horizon.Server("https://horizon-testnet.stellar.org");
 const server = new rpc.Server(options.rpcUrl);
 const quiet = { ...context, log: () => {} };
 
-/** A new funded account, with trustlines and, if asked, USDC bought with its XLM. */
+/** A new account with its clients for the pool and the feed. */
 async function account(trust, usdc) {
-  const keypair = Keypair.random();
-  assert.ok((await fetch(`https://friendbot.stellar.org?addr=${keypair.publicKey()}`)).ok, "friendbot");
-  const tx = new TransactionBuilder(await horizon.loadAccount(keypair.publicKey()), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET });
-  trust.forEach((asset) => tx.addOperation(Operation.changeTrust({ asset })));
-  if (usdc) tx.addOperation(Operation.pathPaymentStrictReceive({ sendAsset: Asset.native(), sendMax: "9000", destination: keypair.publicKey(), destAsset: USDC, destAmount: String(usdc) }));
-  const built = tx.setTimeout(60).build();
-  built.sign(keypair);
-  await horizon.submitTransaction(built);
-  const as = { ...options, publicKey: keypair.publicKey(), ...contract.basicNodeSigner(keypair, Networks.TESTNET) };
-  return {
-    address: keypair.publicKey(),
-    pool: await contract.Client.from({ ...as, contractId: deployment.blend.pool }),
-    feed: await contract.Client.from({ ...as, contractId: deployment.contract }),
-  };
+  const who = await newAccount(options, { trust, usdc });
+  return { address: who.address, pool: await who.client(deployment.blend.pool), feed: await who.client(deployment.contract) };
 }
-const send = async (assembled) => {
-  const done = await assembled.signAndSend();
-  return { result: done.result, tx: done.getTransactionResponse?.txHash };
-};
 const submit = async (who, requests) =>
   send(await who.pool.submit({ from: who.address, spender: who.address, to: who.address, requests }));
 const request = (request_type, address, amount) => ({ request_type, address, amount });
@@ -56,8 +39,9 @@ const aaplPrice = async () => Number((await feed.lastprice({ asset: { tag: "Stel
 
 // 1. The lender funds the pool and pays for the price feed its collateral needs.
 const lender = await account([USDC], 320);
-step("lender subscribed to the AAPL feed for two periods",
-  (await send(await lender.feed.subscribe({ payer: lender.address, feed_id: aapl.id, periods: 2, auto_renew: false }))).tx);
+// Four periods: the feed must stay paid until the auction is filled, or Blend gets no price.
+step("lender subscribed to the AAPL feed for four periods",
+  (await send(await lender.feed.subscribe({ payer: lender.address, feed_id: aapl.id, periods: 4, auto_renew: false }))).tx);
 step("lender supplied 250 USDC to the pool", (await submit(lender, [request(SUPPLY, deployment.payToken, 250n * UNIT)])).tx);
 
 // 2. Prices arrive; the borrower receives one tokenized AAPL share from the issuer.
@@ -74,9 +58,9 @@ const borrowed = await submit(borrower, [request(SUPPLY_COLLATERAL, aaplToken, U
 step(`borrower put up 1 AAPLx at ${start.toFixed(2)} USD and borrowed ${Number(loan) / 1e7} USDC`, borrowed.tx);
 
 // 4. The price falls, in steps the feed's guard accepts (at most 5 % a step).
-for (let price = start; price > start * 0.905; ) {
-  price *= 0.951;
-  setSimulated(aapl.id, price / (1 + 0.001)); // below the walk's next step, whatever it is
+// The loan is 92 % of the limit, so it is under water once the price is 8 % down.
+for (let price = start; price > start * 0.915; ) {
+  setSimulated(aapl.id, price * 0.955); // the walk adds at most 0.1 % either way
   const [delivered] = await round(quiet);
   assert.equal(delivered.skipped.AAPL, undefined, `the feed refused the price: ${delivered.skipped.AAPL}`);
   step(`AAPL is now ${(await aaplPrice()).toFixed(2)} USD on-chain`, delivered.tx);

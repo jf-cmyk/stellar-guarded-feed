@@ -90,7 +90,8 @@ Payment is per feed, not per reader: a stored price is public, as SEP-40 require
 | Testnet deployment, 30 feeds | Done ([`deployments/testnet.json`](deployments/testnet.json)) |
 | Blend pool priced by the feed; loan to liquidation | Done on testnet |
 | Prices | **Simulated by a test signer.** Connecting the Blocksize signers is next |
-| Demo page, video | Not yet |
+| Demo page: subscribe or borrow with one click, no wallet | Done, runs locally (`npm start`); hosting is next |
+| Video | Not yet |
 
 Feeds on testnet: 24 crypto feeds and gold (PAXG) free; AAPL, NVDA, TSLA, QQQ and SPY by
 subscription, at 10 USDC per feed for a 10-minute period (demo values). Feed ids, tickers
@@ -114,7 +115,12 @@ npm run publisher          # deliver prices every 30 s; Ctrl-C to stop
 npm run e2e                # subscribe to AAPL with a new account and read its price
 npm run blend              # a Blend pool with the contract as its oracle
 npm run blend-demo         # a loan on that pool, to liquidation
+npm run faucet             # shares and pool liquidity for the demo page's visitors
+npm start                  # the demo page with its own publisher, on http://localhost:8080
 ```
+
+The demo page needs no wallet: for each click the server creates a new testnet account,
+funds it from the public faucet and shows every transaction it sends.
 
 Every script prints an explorer link for each transaction it sends. Without
 `PRICE_SERVICE_URL` the publisher uses the test signer in `scripts/test-signer.mjs`, which

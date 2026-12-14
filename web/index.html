@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guarded Feed: a price oracle Blend can read, on Stellar testnet</title>
+<style>
+  :root { color-scheme: light dark; --fg: #16202a; --muted: #5b6875; --bg: #f7f8fa; --card: #fff; --line: #dde2e8; --accent: #0b6bcb; --ok: #17794a; --warn: #9a5b00; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e7ecf1; --muted: #9aa7b4; --bg: #10151a; --card: #182029; --line: #2a3541; --accent: #6db3ff; --ok: #5fd09a; --warn: #f0b354; --bad: #ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.7rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+  .banner { border: 1px solid var(--warn); color: var(--warn); border-radius: 8px; padding: 8px 12px; margin: 16px 0; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin: 16px 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  button, select { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button { background: var(--accent); border-color: var(--accent); color: #fff; cursor: pointer; }
+  @media (prefers-color-scheme: dark) { button { color: #0b1620; } }
+  button:disabled { opacity: .55; cursor: wait; }
+  ol.steps { margin: 12px 0 0; padding-left: 20px; }
+  ol.steps li { margin-bottom: 6px; }
+  .error { color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-weight: 600; color: var(--muted); font-size: .85rem; }
+  td.num { text-align: right; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .tag { font-size: .8rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+  ul.log { list-style: none; padding: 0; margin: 0; font-size: .92rem; }
+  ul.log li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Guarded Feed</h1>
+  <p class="muted">A price oracle on Stellar testnet that a Blend pool reads directly: signed at the source, checked by a guard on-chain, paid for by USDC subscription.</p>
+  <p id="links" class="muted"></p>
+  <div id="simulated" class="banner" hidden>Prices on this page are <strong>simulated</strong> by a test signer. The contract, the guard, the subscription and the Blend pool are real testnet contracts.</div>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="h-sub">
+      <h2 id="h-sub">Subscribe to a paid feed</h2>
+      <p>Stock and ETF feeds are published only while someone pays for them. One click creates a new testnet account, buys USDC, pays one period and allows two renewals. No wallet needed.</p>
+      <label>Feed <select id="sub-feed"></select></label>
+      <button id="sub-go" type="button">Subscribe</button>
+      <div id="sub-out" aria-live="polite"></div>
+    </section>
+    <section class="card" aria-labelledby="h-loan" id="loan-card" hidden>
+      <h2 id="h-loan">Borrow against a tokenized share</h2>
+      <p>A Blend pool uses this contract as its oracle. One click puts up one tokenized share as collateral and borrows USDC: Blend asks the feed for both prices in that transaction.</p>
+      <label>Collateral <select id="loan-feed"></select></label>
+      <button id="loan-go" type="button">Borrow</button>
+      <div id="loan-out" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Feeds</h2>
+    <p class="muted" id="terms"></p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Asset</th><th>Price (USD)</th><th>± Confidence</th><th>Age</th><th>Market</th><th>Sources</th><th>Access</th></tr></thead>
+        <tbody id="feeds"><tr><td colspan="7">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Publisher</h2>
+    <p class="muted">Anyone can deliver a signed message. Each line is one transaction; a feed the guard refused is named with the reason.</p>
+    <ul class="log" id="log"><li>Loading…</li></ul>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const link = (text, href) => { const a = el("a", text); a.href = href; a.target = "_blank"; a.rel = "noopener"; return a; };
+const fmt = (n) => n == null ? "none" : n >= 1 ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : n.toPrecision(4);
+const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`; };
+let explorer = "";
+
+function render(s) {
+  explorer = s.explorer;
+  $("simulated").hidden = !s.simulated;
+  $("loan-card").hidden = !s.loans;
+  $("links").replaceChildren("Contracts: ", link("feed", `${s.explorer}/contract/${s.contract}`), ...(s.pool ? [" · ", link("Blend pool", `${s.explorer}/contract/${s.pool}`)] : []));
+  $("terms").textContent = `A paid feed costs ${s.periodPrice} testnet USDC for ${Math.round(s.periodSecs / 60)} minutes (demo values). A feed without a readable price shows "none": that is the guard failing closed.`;
+  for (const id of ["sub-feed", "loan-feed"]) {
+    if (!$(id).options.length) s.feeds.filter((f) => !f.free).forEach((f) => $(id).add(new Option(f.symbol, f.symbol)));
+  }
+  $("feeds").replaceChildren(...s.feeds.map((f) => {
+    const tr = el("tr");
+    const paid = f.paidUntil && f.paidUntil > s.now;
+    const access = f.free ? el("span", "free", "tag") : paid
+      ? el("span", `paid for ${ago(f.paidUntil - s.now)}${f.autoRenew ? ", renews" : ""}`, "ok")
+      : el("span", "unpaid: not published", "warn");
+    const market = f.status == null ? "" : f.status === 0 ? "live" : f.status === 1 ? "closed" : "refused";
+    const cells = [[f.symbol], [fmt(f.price), "num"], [f.conf == null ? "" : fmt(f.conf), "num"], [f.publishedAt ? ago(s.now - f.publishedAt) : "", "num"], [market], [f.sources ?? "", "num"]];
+    cells.forEach(([text, cls]) => tr.append(el("td", text, cls)));
+    const td = el("td"); td.append(access); tr.append(td);
+    return tr;
+  }));
+  $("log").replaceChildren(...(s.log.length ? s.log : [{ at: s.now, waiting: true }]).map((line) => {
+    const li = el("li");
+    if (line.waiting) { li.textContent = "Waiting for the first round…"; return li; }
+    const skipped = Object.entries(line.skipped ?? {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+    const text = line.renew ? `Renewal of ${line.renew}: ${line.renewed ? "drawn from the allowance" : "failed, feed will lapse"}` : `${line.stored} of ${line.feeds} prices stored${skipped ? ` (refused: ${skipped})` : ""}`;
+    li.append(`${ago(s.now - line.at)} ago · ${text} · `, line.tx ? link("transaction", `${s.explorer}/tx/${line.tx}`) : "");
+    return li;
+  }));
+  if (s.lastRound?.error) $("log").prepend(el("li", `Last round failed: ${s.lastRound.error}`, "error"));
+}
+
+async function refresh() {
+  try { render(await (await fetch("/api/state")).json()); } catch { /* keep the last view */ }
+}
+
+async function run(path, select, button, out) {
+  $(button).disabled = true;
+  $(out).replaceChildren(el("p", "Working on testnet, about half a minute…", "muted"));
+  try {
+    const reply = await (await fetch(`${path}?feed=${encodeURIComponent($(select).value)}`, { method: "POST" })).json();
+    if (reply.error) throw new Error(reply.error);
+    const list = el("ol", null, "steps");
+    reply.steps.forEach((step) => { const li = el("li", `${step.what} · `); if (step.tx) li.append(link("transaction", `${explorer}/tx/${step.tx}`)); list.append(li); });
+    $(out).replaceChildren(list);
+  } catch (error) {
+    $(out).replaceChildren(el("p", error.message, "error"));
+  }
+  $(button).disabled = false;
+  refresh();
+}
+$("sub-go").onclick = () => run("/api/subscribe", "sub-feed", "sub-go", "sub-out");
+$("loan-go").onclick = () => run("/api/borrow", "loan-feed", "loan-go", "loan-out");
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

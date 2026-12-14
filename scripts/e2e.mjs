@@ -4,13 +4,12 @@
 // link for every step and fails on the first thing that is not as expected.
 //
 //   node scripts/e2e.mjs [--renew]     --renew also waits for the first renewal (minutes)
-import { Asset, BASE_FEE, contract, Horizon, Keypair, Networks, Operation, rpc, TransactionBuilder } from "@stellar/stellar-sdk";
+import { rpc } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { newAccount, send as sent } from "./account.mjs";
 import { connect, round } from "./publisher.mjs";
 
-const HORIZON = "https://horizon-testnet.stellar.org";
-const USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
 const deployment = JSON.parse(readFileSync(new URL("../deployments/testnet.json", import.meta.url), "utf8"));
 const step = (what, tx) => console.log(`${what}\n  https://stellar.expert/explorer/testnet/tx/${tx}`);
 
@@ -22,25 +21,10 @@ const { result: config } = await client.config();
 const price = BigInt(config.period_price);
 
 // 1. A new account with testnet USDC, bought with the XLM the faucet gives every account.
-const payer = Keypair.random();
-const funded = await fetch(`https://friendbot.stellar.org?addr=${payer.publicKey()}`);
-assert.ok(funded.ok, "friendbot did not fund the account");
-const horizon = new Horizon.Server(HORIZON);
-const classic = new TransactionBuilder(await horizon.loadAccount(payer.publicKey()), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
-  .addOperation(Operation.changeTrust({ asset: USDC }))
-  .addOperation(Operation.pathPaymentStrictReceive({ sendAsset: Asset.native(), sendMax: "2000", destination: payer.publicKey(), destAsset: USDC, destAmount: "50" }))
-  .setTimeout(60)
-  .build();
-classic.sign(payer);
-step("payer bought 50 testnet USDC", (await horizon.submitTransaction(classic)).hash);
-
-const asPayer = { ...options, publicKey: payer.publicKey(), ...contract.basicNodeSigner(payer, Networks.TESTNET) };
-const feed = await contract.Client.from({ ...asPayer, contractId: deployment.contract });
-const usdc = await contract.Client.from({ ...asPayer, contractId: deployment.payToken });
-const sent = async (assembled) => {
-  const done = await assembled.signAndSend();
-  return { result: done.result, tx: done.getTransactionResponse?.txHash };
-};
+const payer = await newAccount(options, { usdc: 50 });
+step("payer bought 50 testnet USDC", payer.tx);
+const feed = await payer.client(deployment.contract);
+const usdc = await payer.client(deployment.payToken);
 
 // 2. Unpaid, the feed has no price, whatever the publisher delivers. (An earlier run of
 // this script may have left the feed paid for a few more minutes.)
@@ -51,10 +35,10 @@ if (Number(before?.paid_until ?? 0) <= Date.now() / 1000) {
 }
 
 // 3. One period paid up front; later periods from an allowance of two, valid for a day.
-const subscribed = await sent(await feed.subscribe({ payer: payer.publicKey(), feed_id: aapl.id, periods: 1, auto_renew: true }));
+const subscribed = await sent(await feed.subscribe({ payer: payer.address, feed_id: aapl.id, periods: 1, auto_renew: true }));
 step(`subscribed to ${aapl.symbol} until ${new Date(Number(subscribed.result.unwrap()) * 1000).toISOString()}`, subscribed.tx);
 const { sequence } = await new rpc.Server(options.rpcUrl).getLatestLedger();
-const approved = await sent(await usdc.approve({ from: payer.publicKey(), spender: deployment.contract, amount: 2n * price, expiration_ledger: sequence + 17_280 }));
+const approved = await sent(await usdc.approve({ from: payer.address, spender: deployment.contract, amount: 2n * price, expiration_ledger: sequence + 17_280 }));
 step("allowed the contract to draw two more periods", approved.tx);
 
 // 4. The publisher now includes the feed, and the price is there under the token's address.

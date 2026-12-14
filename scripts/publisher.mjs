@@ -23,9 +23,12 @@ const walk = new Map(); // the test signer's simulated prices, by feed id
 /** Test signer only: the price the simulation continues from, for a scripted scenario. */
 export const setSimulated = (feedId, price) => walk.set(feedId, price);
 
-/** Where a simulated price starts: at the feed's reference oracle, if it has one, so the
- * simulation does not trip the reference check; else at the feed's demo price. */
+/** Where a simulated price starts: at the price on-chain, if there is a readable one, else
+ * at the feed's reference oracle, so the simulation trips neither the step limit nor the
+ * reference check; else at the feed's demo price. */
 async function start(client, options, feed) {
+  const { result: stored } = await client.quote({ feed_id: feed.id });
+  if (stored) return Number(stored.price) / 1e14;
   const { result: rules } = await client.feed({ feed_id: feed.id });
   for (const reference of rules?.references ?? []) {
     const oracle = await contract.Client.from({ ...options, contractId: reference.oracle });
