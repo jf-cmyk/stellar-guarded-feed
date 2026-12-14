@@ -80,6 +80,8 @@ pub enum Error {
     BadPeriods = 10,
     NoAutoRenew = 11,
     NotDue = 12,
+    /// Another payer's auto-renewal is running for the feed.
+    RenewalTaken = 13,
 }
 
 /// The SEP-40 asset type.
@@ -402,6 +404,9 @@ impl GuardedFeed {
             store.set(&Key::FeedOf(feed.asset.clone()), &feed_id);
         }
         store.set(&Key::Feed(feed_id), &feed);
+        for key in [Key::Assets, Key::FeedOf(feed.asset), Key::Feed(feed_id)] {
+            store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+        }
         Ok(())
     }
 
@@ -479,8 +484,10 @@ impl GuardedFeed {
 
     /// Pays `periods` periods of a feed from `payer`, on top of what is already paid.
     /// With `auto_renew`, `renew` may draw later periods from `payer`'s allowance to this
-    /// contract (SEP-41 `approve`, which carries its own expiry): one payer per feed, the
-    /// last to ask. Anyone may pay for any feed. Returns the time the feed is paid until.
+    /// contract (SEP-41 `approve`, which carries its own expiry). A feed has one such payer,
+    /// until they cancel or a renewal fails: a second one is refused, or a stranger could
+    /// end a feed's renewals for the price of one period. Anyone may pay for any feed.
+    /// Returns the time the feed is paid until.
     pub fn subscribe(
         env: Env,
         payer: Address,
@@ -501,12 +508,20 @@ impl GuardedFeed {
         let (Some(amount), Some(time)) = (amount.filter(|_| periods > 0), time) else {
             return Err(Error::BadPeriods);
         };
-        token::TokenClient::new(&env, &config.token).transfer(&payer, &config.treasury, &amount);
-
         let key = Key::Subscription(feed_id);
         let store = env.storage().persistent();
+        let before: Option<Subscription> = store.get(&key);
+        if auto_renew
+            && before
+                .as_ref()
+                .is_some_and(|s| s.auto_renew && s.payer != payer)
+        {
+            return Err(Error::RenewalTaken);
+        }
+        token::TokenClient::new(&env, &config.token).transfer(&payer, &config.treasury, &amount);
+
         let now = env.ledger().timestamp();
-        let mut subscription = store.get(&key).unwrap_or(Subscription {
+        let mut subscription = before.unwrap_or(Subscription {
             payer: payer.clone(),
             paid_until: 0,
             auto_renew: false,

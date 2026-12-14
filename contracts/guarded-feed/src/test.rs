@@ -604,6 +604,34 @@ fn the_payer_can_end_auto_renewal_and_keeps_what_is_paid() {
 }
 
 #[test]
+fn a_second_payer_cannot_take_over_auto_renewal() {
+    let w = world();
+    let other = Address::generate(&w.env);
+    StellarAssetClient::new(&w.env, &w.usdc.address).mint(&other, &(10 * PRICE));
+    w.feed.subscribe(&w.payer, &AAPL, &1, &true);
+
+    // Refused before any money moves; paying without auto-renewal is open to anyone.
+    assert_eq!(
+        w.feed.try_subscribe(&other, &AAPL, &1, &true),
+        Err(Ok(Error::RenewalTaken))
+    );
+    assert_eq!(w.usdc.balance(&other), 10 * PRICE);
+    w.feed.subscribe(&other, &AAPL, &1, &false);
+    w.feed.subscribe(&w.payer, &AAPL, &1, &true);
+    let now = w.feed.subscription(&AAPL).unwrap();
+    assert_eq!(
+        (now.payer.clone(), now.paid_until),
+        (w.payer.clone(), NOW + 3 * PERIOD)
+    );
+
+    // The payer has given no allowance: the first renewal fails and frees the place.
+    w.pass(3 * PERIOD);
+    assert!(!w.feed.renew(&AAPL));
+    w.feed.subscribe(&other, &AAPL, &1, &true);
+    assert_eq!(w.feed.subscription(&AAPL).unwrap().payer, other);
+}
+
+#[test]
 fn the_configuration_is_checked() {
     let w = world();
     let config = w.feed.config();

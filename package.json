@@ -13,9 +13,11 @@
     "blend": "node scripts/blend.mjs",
     "blend-demo": "node scripts/blend-demo.mjs",
     "faucet": "node scripts/faucet.mjs",
-    "start": "node web/server.mjs"
+    "start": "node web/server.mjs",
+    "demo-check": "node scripts/demo-check.mjs"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0"
-  }
+  },
+  "license": "MIT"
 }

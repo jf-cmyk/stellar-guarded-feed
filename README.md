@@ -77,7 +77,8 @@ contract draws one more period from the payer's SEP-41 allowance, which has an a
 an expiry the payer chose. If the allowance or balance does not cover it, auto-renewal
 ends with an event and the feed lapses at the paid time. `cancel(feed)` ends auto-renewal;
 what is paid stays paid. Anyone may pay for any feed: a pool's lenders can keep its
-collateral's feed alive.
+collateral's feed alive. A feed has one auto-renewing payer at a time, and a second one is
+refused, so nobody can end a feed's renewals by taking the payer's place.
 
 Payment is per feed, not per reader: a stored price is public, as SEP-40 requires.
 
@@ -85,7 +86,7 @@ Payment is per feed, not per reader: a stored price is public, as SEP-40 require
 
 | Part | State |
 |---|---|
-| Contract: signature check, guard, SEP-40, subscription | Done, 11 tests |
+| Contract: signature check, guard, SEP-40, subscription | Done, 12 tests |
 | Publisher, with renewals | Done |
 | Testnet deployment, 30 feeds | Done ([`deployments/testnet.json`](deployments/testnet.json)) |
 | Blend pool priced by the feed; loan to liquidation | Done on testnet |
@@ -117,6 +118,7 @@ npm run blend              # a Blend pool with the contract as its oracle
 npm run blend-demo         # a loan on that pool, to liquidation
 npm run faucet             # shares and pool liquidity for the demo page's visitors
 npm start                  # the demo page with its own publisher, on http://localhost:8080
+npm run demo-check         # start the demo server and press both of its buttons
 ```
 
 The demo page needs no wallet: for each click the server creates a new testnet account,
@@ -149,7 +151,8 @@ let a pool change its oracle.
 - A second oracle that fails or has no fresh price is ignored, not treated as a
   disagreement. No second oracle on Stellar testnet carries stocks, so stock feeds rely on
   the other checks.
-- One auto-renewing payer per feed.
+- One auto-renewing payer per feed: the first to ask keeps the place until they cancel or
+  a renewal fails. Anyone else can still pay periods up front.
 - The liquidation in `blend-demo` needs a falling price, so it needs the test signer.
 
 ## Roadmap

@@ -84,14 +84,14 @@ export async function round(context) {
     const { result: subscription } = await client.subscription({ feed_id: feed.id });
     if (!subscription) continue;
     // In the last quarter of the paid time, as the contract allows it.
+    let renewed = false;
     if (subscription.auto_renew && Number(subscription.paid_until) <= now + Number(config.period_secs) / 4) {
-      const sent = await (await client.renew({ feed_id: feed.id })).signAndSend();
-      const renewed = sent.result.unwrap();
-      log(JSON.stringify({ renew: feed.symbol, renewed, tx: sent.getTransactionResponse?.txHash }));
-      if (renewed) paid.push(feed);
-    } else if (Number(subscription.paid_until) > now) {
-      paid.push(feed);
+      // Refused if another publisher renewed first: that must not cost this round its prices.
+      const sent = await client.renew({ feed_id: feed.id }).then((tx) => tx.signAndSend()).catch(() => null);
+      renewed = sent?.result.unwrap() ?? false;
+      if (sent) log(JSON.stringify({ renew: feed.symbol, renewed, tx: sent.getTransactionResponse?.txHash }));
     }
+    if (renewed || Number(subscription.paid_until) > now) paid.push(feed);
   }
   // Free feeds always; a paid feed only while someone pays for it. One message holds 30.
   const wanted = [...feeds.filter((f) => f.free), ...paid];
