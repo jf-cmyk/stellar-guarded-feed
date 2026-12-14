@@ -6,6 +6,21 @@ Stellar is waiting for: tokenized stocks and ETFs, next to crypto and gold.
 Built for Stellar Hacks: Full Orbit. Work in progress, started 14 December 2026: the
 state of each part is in [Status](#status).
 
+**Live demo:** [demo-production-1086166c.up.railway.app](https://demo-production-1086166c.up.railway.app)
+needs no wallet. **Subscribe** pays for a stock feed with a new testnet account;
+**Borrow** puts up a tokenized share on a Blend pool that uses this contract as its oracle,
+borrows USDC and repays. Each step shows its transaction. Prices there are simulated for
+now, and the page says so.
+
+## For judges
+
+| Criterion | Where to look |
+|---|---|
+| Working product | The [live demo](https://demo-production-1086166c.up.railway.app): both buttons run on testnet in about half a minute. Contracts: [feed](https://stellar.expert/explorer/testnet/contract/CDBUSOS2GVLOK5X2R4CV72SGLLHRU4KU7MNT53LZWNB3STCBDG5L3XOD), [Blend pool](https://stellar.expert/explorer/testnet/contract/CAGPFJB4JTPMNYQE4AR2GU2573DYERLG4TSR4LSUEHTZI3NA3LLFXP5I). A loan from start to a filled liquidation, priced by the feed: [borrow](https://stellar.expert/explorer/testnet/tx/5f0a7e07b86a3c9ac28f9716a9f9d243b4cd404a991908a729408e5646402e6a), [price falls](https://stellar.expert/explorer/testnet/tx/d9d5c70a978973004ded6f06df0664f47231fe0b978c80e55ac9fc746311fb4d), [auction opened](https://stellar.expert/explorer/testnet/tx/ee2b27fc5d1ccdbbf06566f2ad1a8877dd555ab0a861185e1a153add8cd89f7b), [auction filled](https://stellar.expert/explorer/testnet/tx/59cda92338276972dfd95621c2ddbd33aa90ba72a19f607303503a2827ada800). A subscription [paid](https://stellar.expert/explorer/testnet/tx/8f23aca65b9cae5ddd81848faa35152e00d74ebf519fc90a34d3d6189b475fad) and [renewed from the allowance](https://stellar.expert/explorer/testnet/tx/ad4be992555afbde715852f8fb725e3300ba4c38566cdd4c74cf50f1f0c15773). |
+| Innovation | A SEP-40 feed that verifies signed prices itself, fails closed on ten checks ([the guard](#the-guard)), and is paid per feed by an on-chain USDC subscription with allowance-based renewal ([the subscription](#the-subscription)). Stock and ETF feeds a Blend pool can read without an adapter. |
+| Market fit | Tokenized stocks cannot be Blend collateral without a SEP-40 price. The feed ids, tickers and source counts are those of the Blocksize market-data feed, and the message format is the one Blocksize's signer service issues for Solana. What is simulated today is said in [Status](#status) and [Known limits](#known-limits). |
+| Code quality | One contract ([`lib.rs`](contracts/guarded-feed/src/lib.rs), 12 tests), small scripts without a framework, one dependency. `cargo test`, `npm test` and CI. Every on-chain claim above is reproduced by `npm run e2e`, `npm run blend-demo` and `npm run demo-check`. |
+
 ## The problem
 
 A lending pool is only as safe as its prices. Stellar has several oracles, and stock and
@@ -89,9 +104,9 @@ Payment is per feed, not per reader: a stored price is public, as SEP-40 require
 | Contract: signature check, guard, SEP-40, subscription | Done, 12 tests |
 | Publisher, with renewals | Done |
 | Testnet deployment, 30 feeds | Done ([`deployments/testnet.json`](deployments/testnet.json)) |
-| Blend pool priced by the feed; loan to liquidation | Done on testnet |
+| Blend pool priced by the feed; loan to a filled liquidation | Done on testnet |
 | Prices | **Simulated by a test signer.** Connecting the Blocksize signers is next |
-| Demo page: subscribe or borrow with one click, no wallet | Done, runs locally (`npm start`); hosting is next |
+| Demo page: subscribe or borrow with one click, no wallet | Done, [live](https://demo-production-1086166c.up.railway.app) |
 | Video | Not yet |
 
 Feeds on testnet: 24 crypto feeds and gold (PAXG) free; AAPL, NVDA, TSLA, QQQ and SPY by
