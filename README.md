@@ -147,8 +147,9 @@ a deployment of your own that trusts the test signer in `scripts/test-signer.mjs
 signs simulated prices with throwaway keys from a git-ignored `.env`; it replaces
 `deployments/testnet.json` in your clone, and every script then works on yours. The price
 service behind the committed `testnet.json` needs an API key, so its prices can be read by
-anyone but delivered only by our publisher. `DEPLOYMENT=testnet-sim` selects the other
-file; [`.env.example`](.env.example) lists the settings.
+anyone but delivered only by our publisher. The same holds for `testnet-sim.json`, whose
+test signer's keys are ours. To keep both files as they are, give yours a name on every
+command: `DEPLOYMENT=mine npm run setup`. [`.env.example`](.env.example) lists the settings.
 
 ### About the Blend pool
 

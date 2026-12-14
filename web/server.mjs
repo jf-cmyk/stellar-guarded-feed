@@ -124,12 +124,15 @@ async function borrow(symbol) {
     steps.push({ what: `Paid one period of the ${target.symbol} feed`, tx: await send(await mine.subscribe({ payer: who.address, feed_id: target.id, periods: 1, auto_renew: false })) });
     await publish();
   }
+  const { result: price } = await feed.lastprice({ asset: { tag: "Stellar", values: [token] } });
+  if (!price) {
+    const refused = log.find((line) => line.feeds)?.skipped?.[target.symbol];
+    throw new Error(`the ${target.symbol} feed has no price right now${refused ? `: the guard refused the last one (${refused})` : ""}, so the pool lends nothing against it`);
+  }
   await serial(async () => {
     const stock = await contract.Client.from({ ...options, publicKey: faucet.publicKey(), ...contract.basicNodeSigner(faucet, Networks.TESTNET), contractId: token });
     steps.push({ what: `Received 1 ${target.symbol}x from the demo's stock faucet`, tx: await send(await stock.transfer({ from: faucet.publicKey(), to: who.address, amount: UNIT })) });
   });
-  const { result: price } = await feed.lastprice({ asset: { tag: "Stellar", values: [token] } });
-  if (!price) throw new Error(`the ${target.symbol} feed has no price right now`);
   const value = Number(price.price) / 1e14;
   // Half of what the pool allows: a share counts for 75 %, a USDC debt for 1/0.95.
   const loan = BigInt(Math.floor(value * 0.75 * 0.95 * 0.5 * 100)) * (UNIT / 100n);

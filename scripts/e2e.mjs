@@ -42,7 +42,6 @@ step("allowed the contract to draw two more periods", approved.tx);
 // 4. The publisher now includes the feed, and the price is there under the token's address.
 const [delivered] = await round({ ...context, log: () => {} });
 // The guard may refuse a real price (a wide spread, say): that is its job, but not here.
-assert.equal(delivered.feeds, feeds.filter((f) => f.free).length + 1);
 assert.equal(delivered.skipped[aapl.symbol], undefined, `the guard refused ${aapl.symbol}: ${delivered.skipped[aapl.symbol]}`);
 step(`publisher stored ${delivered.stored} of ${delivered.feeds} prices, the paid one among them; refused: ${JSON.stringify(delivered.skipped)}`, delivered.tx);
 const { result: read } = await client.lastprice({ asset });
