@@ -1,4 +1,4 @@
-// End to end on testnet, against the deployment in deployments/testnet.json: a new account
+// End to end on testnet, against the deployment named by DEPLOYMENT: a new account
 // buys testnet USDC, subscribes to a paid feed with auto-renewal, the publisher delivers
 // signed prices, and the price is read the way a Blend pool reads it. Prints an explorer
 // link for every step and fails on the first thing that is not as expected.
@@ -6,15 +6,13 @@
 //   node scripts/e2e.mjs [--renew]     --renew also waits for the first renewal (minutes)
 import { rpc } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { newAccount, send as sent } from "./account.mjs";
 import { connect, round } from "./publisher.mjs";
 
-const deployment = JSON.parse(readFileSync(new URL("../deployments/testnet.json", import.meta.url), "utf8"));
 const step = (what, tx) => console.log(`${what}\n  https://stellar.expert/explorer/testnet/tx/${tx}`);
 
 const context = await connect();
-const { client, options, feeds } = context;
+const { client, options, feeds, deployment } = context;
 const aapl = feeds.find((f) => f.symbol === "AAPL");
 const asset = { tag: "Stellar", values: [deployment.tokens.AAPL] };
 const { result: config } = await client.config();
@@ -43,12 +41,13 @@ step("allowed the contract to draw two more periods", approved.tx);
 
 // 4. The publisher now includes the feed, and the price is there under the token's address.
 const [delivered] = await round({ ...context, log: () => {} });
-const free = feeds.filter((f) => f.free).length;
-assert.deepEqual([delivered.feeds, delivered.stored], [free + 1, free + 1], `refused: ${JSON.stringify(delivered.skipped)}`);
-step(`publisher stored ${free} free prices and the paid one`, delivered.tx);
+// The guard may refuse a real price (a wide spread, say): that is its job, but not here.
+assert.equal(delivered.feeds, feeds.filter((f) => f.free).length + 1);
+assert.equal(delivered.skipped[aapl.symbol], undefined, `the guard refused ${aapl.symbol}: ${delivered.skipped[aapl.symbol]}`);
+step(`publisher stored ${delivered.stored} of ${delivered.feeds} prices, the paid one among them; refused: ${JSON.stringify(delivered.skipped)}`, delivered.tx);
 const { result: read } = await client.lastprice({ asset });
 assert.ok(read.price > 0n && Number(read.timestamp) > Date.now() / 1000 - 120, "no fresh price");
-console.log(`${aapl.symbol} read by token address: ${Number(read.price) / 1e14} USD (simulated unless PRICE_SERVICE_URL is set)`);
+console.log(`${aapl.symbol} read by token address: ${Number(read.price) / 1e14} USD${deployment.testSigner ? " (simulated)" : ""}`);
 
 // 5. Renewal: in the last quarter of the period the publisher draws the next one.
 if (process.argv.includes("--renew")) {

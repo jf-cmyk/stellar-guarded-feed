@@ -6,8 +6,9 @@
 //
 // Environment:
 //   STELLAR_SECRET       key of the account that pays the network fees (setup.mjs writes it to .env)
-//   PRICE_SERVICE_URL    the Blocksize price service; without it the test signer simulates prices
-//   PRICE_SERVICE_KEY    its API key
+//   DEPLOYMENT           which file of deployments/ to work on (default testnet)
+//   PRICE_SERVICE_URL    the Blocksize price service, for a deployment that trusts its signers;
+//   PRICE_SERVICE_KEY    its API key. A test-signer deployment gets simulated prices instead
 //   INTERVAL_SECS        seconds between rounds (default 30)
 //   RPC_URL              default https://soroban-testnet.stellar.org
 import { contract, Keypair, Networks } from "@stellar/stellar-sdk";
@@ -98,7 +99,7 @@ export async function round(context) {
   const results = [];
   for (let at = 0; at < wanted.length; at += 30) {
     const batch = wanted.slice(at, at + 30);
-    const signed = process.env.PRICE_SERVICE_URL ? await fromService(batch) : await simulated(context, batch);
+    const signed = context.deployment.testSigner ? await simulated(context, batch) : await fromService(batch);
     const signatures = signed.signatures.map((s) => ({
       key: Buffer.from(s.key, "hex"),
       signature: Buffer.from(s.signature, "hex"),
@@ -121,9 +122,10 @@ export async function connect() {
   } catch {
     // No .env: the environment has the settings.
   }
-  const { contract: contractId } = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
+  const deployment = JSON.parse(readFileSync(new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root), "utf8"));
   const { consumerId, feeds } = JSON.parse(readFileSync(new URL("feeds.json", root), "utf8"));
   if (!process.env.STELLAR_SECRET) throw new Error("STELLAR_SECRET is not set: run `node scripts/setup.mjs`");
+  if (!deployment.testSigner && !process.env.PRICE_SERVICE_URL) throw new Error("this deployment trusts the Blocksize signers: set PRICE_SERVICE_URL and PRICE_SERVICE_KEY");
   const keypair = Keypair.fromSecret(process.env.STELLAR_SECRET);
   const options = {
     rpcUrl: process.env.RPC_URL ?? "https://soroban-testnet.stellar.org",
@@ -131,14 +133,14 @@ export async function connect() {
     publicKey: keypair.publicKey(),
     ...contract.basicNodeSigner(keypair, Networks.TESTNET),
   };
-  const client = await contract.Client.from({ ...options, contractId });
-  return { client, options, feeds, consumerId };
+  const client = await contract.Client.from({ ...options, contractId: deployment.contract });
+  return { client, options, feeds, consumerId, deployment };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const context = await connect();
   const interval = Number(process.env.INTERVAL_SECS ?? 30) * 1000;
-  console.log(process.env.PRICE_SERVICE_URL ? "prices: Blocksize price service" : "prices: SIMULATED by the test signer");
+  console.log(context.deployment.testSigner ? "prices: SIMULATED by the test signer" : "prices: Blocksize price service");
   for (;;) {
     // A failed round (network, a refused message) must not stop the next one.
     await round(context).catch((error) => console.error(`round failed: ${error.message}`));

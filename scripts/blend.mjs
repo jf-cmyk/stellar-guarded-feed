@@ -1,5 +1,5 @@
 // Deploys a Blend v2 lending stack of our own on testnet, with the feed contract as the
-// pool's oracle, and adds it to deployments/testnet.json.
+// pool's oracle, and adds it to the deployment's file (DEPLOYMENT, default testnet).
 //
 // Nothing of Blend's is copied or built here: every contract is a new instance of the code
 // Blend itself has installed on testnet, named by its hash. Blend's shared testnet stack
@@ -37,7 +37,7 @@ const deploy = (hash, salt, ...constructor) =>
 const addressOf = (salt) =>
   stellar("contract", "id", "wasm", "--salt", salt, "--source-account", admin, "--network", NETWORK);
 
-const file = new URL("deployments/testnet.json", root);
+const file = new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root);
 const deployment = json(readFileSync(file, "utf8"));
 const adminAddress = stellar("keys", "address", admin);
 

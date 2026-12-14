@@ -17,11 +17,10 @@ const UNIT = 10_000_000n;
 const EXPLORER = "https://stellar.expert/explorer/testnet";
 const [SUPPLY_COLLATERAL, WITHDRAW_COLLATERAL, BORROW, REPAY] = [2, 3, 4, 5]; // Blend's request types
 const context = await connect();
-const { client: feed, options, feeds } = context;
-const deployment = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
+const { client: feed, options, feeds, deployment } = context;
 const page = readFileSync(new URL("web/index.html", root));
 const ledgers = new rpc.Server(options.rpcUrl);
-const simulated = !process.env.PRICE_SERVICE_URL;
+const simulated = deployment.testSigner;
 const faucet = process.env.DEMO_FAUCET_SECRET ? Keypair.fromSecret(process.env.DEMO_FAUCET_SECRET) : null;
 const paid = feeds.filter((f) => !f.free);
 

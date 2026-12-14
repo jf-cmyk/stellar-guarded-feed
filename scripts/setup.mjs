@@ -1,5 +1,5 @@
 // Deploys the feed contract to testnet and configures every feed of feeds.json, through the
-// Stellar CLI. Writes what it created to deployments/testnet.json.
+// Stellar CLI. Writes what it created to deployments/<DEPLOYMENT>.json (default testnet).
 //
 //   node scripts/setup.mjs [--references]
 //
@@ -114,5 +114,5 @@ const deployment = {
   references: withReferences,
   tokens,
 };
-writeFileSync(new URL("deployments/testnet.json", root), JSON.stringify(deployment, null, 2) + "\n");
+writeFileSync(new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root), JSON.stringify(deployment, null, 2) + "\n");
 console.log(`deployed ${contract}: https://stellar.expert/explorer/testnet/contract/${contract}`);

@@ -42,6 +42,7 @@
   <p class="muted">A price oracle on Stellar testnet that a Blend pool reads directly: signed at the source, checked by a guard on-chain, paid for by USDC subscription.</p>
   <p id="links" class="muted"></p>
   <div id="simulated" class="banner" hidden>Prices on this page are <strong>simulated</strong> by a test signer. The contract, the guard, the subscription and the Blend pool are real testnet contracts.</div>
+  <p id="real" class="muted" hidden>Prices are live Blocksize market data, signed by two demo signers and delivered every 30 seconds. A price the guard refuses is named below with the reason.</p>
 
   <div class="grid">
     <section class="card" aria-labelledby="h-sub">
@@ -88,6 +89,7 @@ let explorer = "";
 function render(s) {
   explorer = s.explorer;
   $("simulated").hidden = !s.simulated;
+  $("real").hidden = s.simulated;
   $("loan-card").hidden = !s.loans;
   $("links").replaceChildren("Contracts: ", link("feed", `${s.explorer}/contract/${s.contract}`), ...(s.pool ? [" · ", link("Blend pool", `${s.explorer}/contract/${s.pool}`)] : []));
   $("terms").textContent = `A paid feed costs ${s.periodPrice} testnet USDC for ${Math.round(s.periodSecs / 60)} minutes (demo values). A feed without a readable price shows "none": that is the guard failing closed.`;

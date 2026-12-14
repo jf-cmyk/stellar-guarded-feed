@@ -13,7 +13,7 @@ const faucet = process.env.FAUCET_IDENTITY ?? "guarded-feed-faucet";
 const stellar = (...args) =>
   execFileSync("stellar", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
 
-const deployment = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
+const deployment = JSON.parse(readFileSync(new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root), "utf8"));
 try {
   stellar("keys", "address", faucet);
 } catch {

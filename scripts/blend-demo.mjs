@@ -7,20 +7,18 @@
 import { Asset, rpc } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { newAccount, send, USDC } from "./account.mjs";
 import { connect, round, setSimulated } from "./publisher.mjs";
 
-const root = new URL("../", import.meta.url);
 const UNIT = 10_000_000n;
 const [SUPPLY, SUPPLY_COLLATERAL, BORROW, REPAY, FILL_LIQUIDATION] = [0, 2, 4, 5, 6];
-const deployment = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
-assert.ok(deployment.testSigner && deployment.blend, "needs a test-signer deployment with a Blend pool");
+
 const adminIdentity = process.env.ADMIN_IDENTITY ?? "guarded-feed-testnet";
 const step = (what, tx) => console.log(`${what}\n  https://stellar.expert/explorer/testnet/tx/${tx}`);
 
 const context = await connect();
-const { client: feed, options, feeds } = context;
+const { client: feed, options, feeds, deployment } = context;
+assert.ok(deployment.testSigner && deployment.blend, "needs a test-signer deployment with a Blend pool");
 const aapl = feeds.find((f) => f.symbol === "AAPL");
 const aaplToken = deployment.tokens.AAPL;
 const AAPLX = new Asset("AAPLx", deployment.admin);
