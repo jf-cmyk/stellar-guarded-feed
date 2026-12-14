@@ -1,5 +1,7 @@
 # Guarded Feed
 
+[![ci](https://github.com/jf-cmyk/stellar-guarded-feed/actions/workflows/ci.yml/badge.svg)](https://github.com/jf-cmyk/stellar-guarded-feed/actions/workflows/ci.yml)
+
 A price oracle for Stellar that a Blend pool reads directly, for the assets lending on
 Stellar is waiting for: tokenized stocks and ETFs, next to crypto and gold.
 
@@ -121,6 +123,8 @@ and source counts in [`feeds.json`](feeds.json) are those of the Blocksize feed.
 Needs Rust with the `wasm32v1-none` target, the Stellar CLI 30 and Node 22 or later.
 
 ```sh
+git clone https://github.com/jf-cmyk/stellar-guarded-feed.git
+cd stellar-guarded-feed
 cargo test                 # the contract
 npm ci --ignore-scripts
 npm test                   # the test signer's message layout
