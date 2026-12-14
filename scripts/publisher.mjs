@@ -1,0 +1,142 @@
+// The publisher: every round it fetches signed prices and delivers them to the feed
+// contract, and renews the subscriptions that are due. It needs no special rights: the
+// contract accepts a signed message from anyone, and anyone may trigger a renewal.
+//
+//   node scripts/publisher.mjs [--once]
+//
+// Environment:
+//   STELLAR_SECRET       key of the account that pays the network fees (setup.mjs writes it to .env)
+//   PRICE_SERVICE_URL    the Blocksize price service; without it the test signer simulates prices
+//   PRICE_SERVICE_KEY    its API key
+//   INTERVAL_SECS        seconds between rounds (default 30)
+//   RPC_URL              default https://soroban-testnet.stellar.org
+import { contract, Keypair, Networks } from "@stellar/stellar-sdk";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { buildMessage, loadSeeds, signMessage } from "./test-signer.mjs";
+
+const root = new URL("../", import.meta.url);
+const OUTCOMES = ["stored", "unknown feed", "unpaid", "not newer", "status", "too few sources", "confidence too wide", "jump", "reference disagrees", "bad price"];
+
+const walk = new Map(); // the test signer's simulated prices, by feed id
+
+/** Where a simulated price starts: at the feed's reference oracle, if it has one, so the
+ * simulation does not trip the reference check; else at the feed's demo price. */
+async function start(client, options, feed) {
+  const { result: rules } = await client.feed({ feed_id: feed.id });
+  for (const reference of rules?.references ?? []) {
+    const oracle = await contract.Client.from({ ...options, contractId: reference.oracle });
+    const { result: theirs } = await oracle.lastprice({ asset: reference.asset });
+    if (theirs) return Number(theirs.price) / 10 ** reference.decimals;
+  }
+  return feed.demoPrice;
+}
+
+/** Simulated prices: a small random walk. */
+async function simulated({ client, options, consumerId }, feeds) {
+  for (const feed of feeds) {
+    if (!walk.has(feed.id)) walk.set(feed.id, await start(client, options, feed));
+  }
+  const entries = feeds.map((feed) => {
+    const last = walk.get(feed.id);
+    const next = last * (1 + (Math.random() - 0.5) * 0.002);
+    walk.set(feed.id, next);
+    return {
+      feedId: feed.id,
+      exponent: feed.exponent,
+      sources: feed.sources,
+      price: BigInt(Math.round(next * 10 ** -feed.exponent)).toString(),
+    };
+  });
+  const message = buildMessage({ chainId: 2, consumerId, publishTimeUs: Date.now() * 1000, feeds: entries });
+  return { message, signatures: signMessage(message, loadSeeds().slice(0, 2)) };
+}
+
+/** Signed prices from the Blocksize price service. */
+async function fromService(feeds) {
+  const response = await fetch(`${process.env.PRICE_SERVICE_URL.replace(/\/$/, "")}/v1/price`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${process.env.PRICE_SERVICE_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ feeds: feeds.map((f) => f.id) }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const reply = await response.json();
+  if (!response.ok) throw new Error(`price service: ${response.status} ${JSON.stringify(reply)}`);
+  return {
+    message: Buffer.from(reply.message, "hex"),
+    signatures: reply.signatures.map((s) => ({ key: s.public_key, signature: s.signature })),
+  };
+}
+
+/** One round. Returns what happened, for the log and for the tests. */
+export async function round(context) {
+  const { client, feeds, log = console.log } = context;
+  const now = Math.floor(Date.now() / 1000);
+  const { result: config } = await client.config();
+  const paid = [];
+  for (const feed of feeds.filter((f) => !f.free)) {
+    const { result: subscription } = await client.subscription({ feed_id: feed.id });
+    if (!subscription) continue;
+    // In the last quarter of the paid time, as the contract allows it.
+    if (subscription.auto_renew && Number(subscription.paid_until) <= now + Number(config.period_secs) / 4) {
+      const sent = await (await client.renew({ feed_id: feed.id })).signAndSend();
+      const renewed = sent.result.unwrap();
+      log(JSON.stringify({ renew: feed.symbol, renewed, tx: sent.getTransactionResponse?.txHash }));
+      if (renewed) paid.push(feed);
+    } else if (Number(subscription.paid_until) > now) {
+      paid.push(feed);
+    }
+  }
+  // Free feeds always; a paid feed only while someone pays for it. One message holds 30.
+  const wanted = [...feeds.filter((f) => f.free), ...paid];
+  const results = [];
+  for (let at = 0; at < wanted.length; at += 30) {
+    const batch = wanted.slice(at, at + 30);
+    const signed = process.env.PRICE_SERVICE_URL ? await fromService(batch) : await simulated(context, batch);
+    const signatures = signed.signatures.map((s) => ({
+      key: Buffer.from(s.key, "hex"),
+      signature: Buffer.from(s.signature, "hex"),
+    }));
+    const sent = await (await client.update({ message: signed.message, signatures })).signAndSend();
+    const outcomes = sent.result.unwrap();
+    const skipped = Object.fromEntries(
+      batch.map((f, i) => [f.symbol, OUTCOMES[outcomes[i]]]).filter(([, outcome]) => outcome !== "stored"),
+    );
+    const result = { feeds: batch.length, stored: outcomes.filter((o) => o === 0).length, skipped, tx: sent.getTransactionResponse?.txHash };
+    log(JSON.stringify(result));
+    results.push(result);
+  }
+  return results;
+}
+
+export async function connect() {
+  try {
+    process.loadEnvFile(fileURLToPath(new URL(".env", root)));
+  } catch {
+    // No .env: the environment has the settings.
+  }
+  const { contract: contractId } = JSON.parse(readFileSync(new URL("deployments/testnet.json", root), "utf8"));
+  const { consumerId, feeds } = JSON.parse(readFileSync(new URL("feeds.json", root), "utf8"));
+  if (!process.env.STELLAR_SECRET) throw new Error("STELLAR_SECRET is not set: run `node scripts/setup.mjs`");
+  const keypair = Keypair.fromSecret(process.env.STELLAR_SECRET);
+  const options = {
+    rpcUrl: process.env.RPC_URL ?? "https://soroban-testnet.stellar.org",
+    networkPassphrase: Networks.TESTNET,
+    publicKey: keypair.publicKey(),
+    ...contract.basicNodeSigner(keypair, Networks.TESTNET),
+  };
+  const client = await contract.Client.from({ ...options, contractId });
+  return { client, options, feeds, consumerId };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const context = await connect();
+  const interval = Number(process.env.INTERVAL_SECS ?? 30) * 1000;
+  console.log(process.env.PRICE_SERVICE_URL ? "prices: Blocksize price service" : "prices: SIMULATED by the test signer");
+  for (;;) {
+    // A failed round (network, a refused message) must not stop the next one.
+    await round(context).catch((error) => console.error(`round failed: ${error.message}`));
+    if (process.argv.includes("--once")) break;
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+}

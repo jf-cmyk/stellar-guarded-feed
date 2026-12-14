@@ -3,6 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test scripts/*.test.mjs"
+    "test": "node --test scripts/*.test.mjs",
+    "setup": "node scripts/setup.mjs --references",
+    "publisher": "node scripts/publisher.mjs",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
   }
 }

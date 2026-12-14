@@ -59,8 +59,9 @@ export function loadSeeds() {
   const line = existsSync(ENV_FILE)
     ? readFileSync(ENV_FILE, "utf8").split("\n").find((l) => l.startsWith(`${SEEDS}=`))
     : undefined;
-  if (!line) throw new Error("no test signer keys: run `node scripts/test-signer.mjs keygen`");
-  return line.slice(SEEDS.length + 1).trim().split(",").map((hex) => Buffer.from(hex, "hex"));
+  const seeds = process.env[SEEDS] ?? line?.slice(SEEDS.length + 1);
+  if (!seeds) throw new Error("no test signer keys: run `node scripts/test-signer.mjs keygen`");
+  return seeds.trim().split(",").map((hex) => Buffer.from(hex, "hex"));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

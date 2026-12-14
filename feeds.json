@@ -1,0 +1,47 @@
+{
+ "//": "Feed ids, tickers and source counts are those of the Blocksize signed-price feed. demoPrice is only used by the test signer, which simulates prices for local runs.",
+ "consumerId": 40,
+ "guards": {
+  "crypto": {"max_age_secs":300,"max_jump_bps":1000,"closed_jump_bps":0,"max_conf_bps":100},
+  "gold": {"max_age_secs":300,"max_jump_bps":300,"closed_jump_bps":0,"max_conf_bps":100},
+  "stock": {"max_age_secs":300,"max_jump_bps":500,"closed_jump_bps":200,"max_conf_bps":150}
+ },
+ "references": {
+  "//": "Second oracles on testnet (Reflector), attached by `setup.mjs --references`. All have 14 decimals and update every 5 minutes.",
+  "cex": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+  "fiat": "CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W",
+  "feeds": {"BTC":["cex","BTC",200],"ETH":["cex","ETH",200],"SOL":["cex","SOL",300],"XRP":["cex","XRP",300],"LINK":["cex","LINK",300],"USDC":["cex","USDC",100],"USDT":["cex","USDT",100],"EURC":["cex","EURC",100],"PAXG":["fiat","XAU",300]}
+ },
+ "feeds": [
+  {"id":1,"symbol":"BTC","kind":"crypto","free":true,"sources":26,"exponent":-8,"demoPrice":95000},
+  {"id":2,"symbol":"ETH","kind":"crypto","free":true,"sources":60,"exponent":-8,"demoPrice":3400},
+  {"id":3,"symbol":"SOL","kind":"crypto","free":true,"sources":14,"exponent":-8,"demoPrice":180},
+  {"id":8,"symbol":"XRP","kind":"crypto","free":true,"sources":5,"exponent":-8,"demoPrice":2.1},
+  {"id":9,"symbol":"BNB","kind":"crypto","free":true,"sources":12,"exponent":-8,"demoPrice":640},
+  {"id":10,"symbol":"DOGE","kind":"crypto","free":true,"sources":4,"exponent":-8,"demoPrice":0.31},
+  {"id":11,"symbol":"LINK","kind":"crypto","free":true,"sources":24,"exponent":-8,"demoPrice":21},
+  {"id":12,"symbol":"SUI","kind":"crypto","free":true,"sources":4,"exponent":-8,"demoPrice":3.6},
+  {"id":13,"symbol":"HYPE","kind":"crypto","free":true,"sources":8,"exponent":-8,"demoPrice":24},
+  {"id":14,"symbol":"JUP","kind":"crypto","free":true,"sources":5,"exponent":-8,"demoPrice":0.9},
+  {"id":15,"symbol":"USDC","kind":"crypto","free":true,"sources":44,"exponent":-8,"demoPrice":1},
+  {"id":16,"symbol":"USDT","kind":"crypto","free":true,"sources":46,"exponent":-8,"demoPrice":1},
+  {"id":180,"symbol":"ZEC","kind":"crypto","free":true,"sources":6,"exponent":-8,"demoPrice":52},
+  {"id":181,"symbol":"NEAR","kind":"crypto","free":true,"sources":11,"exponent":-8,"demoPrice":5.4},
+  {"id":182,"symbol":"BONK","kind":"crypto","free":true,"sources":4,"exponent":-10,"demoPrice":0.000028},
+  {"id":183,"symbol":"JITOSOL","kind":"crypto","free":true,"sources":5,"exponent":-8,"demoPrice":205},
+  {"id":184,"symbol":"PENGU","kind":"crypto","free":true,"sources":6,"exponent":-8,"demoPrice":0.031},
+  {"id":185,"symbol":"FARTCOIN","kind":"crypto","free":true,"sources":2,"exponent":-8,"demoPrice":0.82},
+  {"id":186,"symbol":"KMNO","kind":"crypto","free":true,"sources":4,"exponent":-8,"demoPrice":0.11},
+  {"id":187,"symbol":"PUMP","kind":"crypto","free":true,"sources":5,"exponent":-8,"demoPrice":0.004},
+  {"id":188,"symbol":"MSOL","kind":"crypto","free":true,"sources":1,"exponent":-8,"demoPrice":228},
+  {"id":189,"symbol":"EURC","kind":"crypto","free":true,"sources":1,"exponent":-8,"demoPrice":1.05},
+  {"id":190,"symbol":"TAO","kind":"crypto","free":true,"sources":2,"exponent":-8,"demoPrice":470},
+  {"id":191,"symbol":"HNT","kind":"crypto","free":true,"sources":4,"exponent":-8,"demoPrice":6.2},
+  {"id":7,"symbol":"PAXG","kind":"gold","free":true,"sources":19,"exponent":-8,"demoPrice":4100},
+  {"id":4,"symbol":"AAPL","kind":"stock","free":false,"sources":8,"exponent":-8,"demoPrice":231},
+  {"id":5,"symbol":"NVDA","kind":"stock","free":false,"sources":12,"exponent":-8,"demoPrice":138},
+  {"id":6,"symbol":"TSLA","kind":"stock","free":false,"sources":12,"exponent":-8,"demoPrice":352},
+  {"id":127,"symbol":"QQQ","kind":"stock","free":false,"sources":7,"exponent":-8,"demoPrice":521},
+  {"id":156,"symbol":"SPY","kind":"stock","free":false,"sources":5,"exponent":-8,"demoPrice":604}
+ ]
+}
