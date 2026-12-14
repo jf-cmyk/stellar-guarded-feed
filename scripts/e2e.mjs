@@ -56,10 +56,11 @@ if (process.argv.includes("--renew")) {
   const lines = [];
   await round({ ...context, log: (line) => lines.push(JSON.parse(line)) });
   const renewal = lines.find((line) => line.renew === aapl.symbol);
-  assert.ok(renewal?.renewed, "the renewal was not drawn");
-  step("renewed from the allowance", renewal.tx);
   const { result: after } = await client.subscription({ feed_id: aapl.id });
-  assert.equal(Number(after.paid_until), Number(subscribed.result.unwrap()) + Number(config.period_secs));
+  assert.equal(Number(after.paid_until), Number(subscribed.result.unwrap()) + Number(config.period_secs), "the renewal was not drawn");
+  // Anyone may trigger a renewal: on a deployment with a second publisher, that one may have.
+  if (renewal?.renewed) step("renewed from the allowance", renewal.tx);
+  else console.log("renewed from the allowance, triggered by another publisher");
 }
 
 // 6. The payer ends auto-renewal; what is paid stays paid.
