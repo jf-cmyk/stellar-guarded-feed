@@ -1,0 +1,639 @@
+#![cfg(test)]
+// Grouped at the decimal point: 65_000_50000000 is 65,000.50 with 8 decimals.
+#![allow(clippy::inconsistent_digit_grouping)]
+extern crate std;
+
+use {
+    super::*,
+    ed25519_dalek::{Signer, SigningKey},
+    soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        token::{StellarAssetClient, TokenClient},
+        vec, Env,
+    },
+    std::vec::Vec as StdVec,
+};
+
+const NOW: u64 = 1_800_000_000;
+const CHAIN: u32 = 2;
+const CONSUMER: u32 = 40;
+const PERIOD: u64 = 600;
+const PRICE: i128 = 10_0000000; // 10 USDC, 7 decimals
+const BTC: u32 = 1;
+const GOLD: u32 = 7;
+const AAPL: u32 = 100;
+
+/// One feed entry of a message. Prices have 8 decimals unless `exponent` says otherwise.
+#[derive(Clone, Copy)]
+struct Entry {
+    feed_id: u32,
+    exponent: i8,
+    status: u8,
+    sources: u16,
+    price: i64,
+    conf: u64,
+}
+
+fn entry(feed_id: u32, price: i64) -> Entry {
+    Entry {
+        feed_id,
+        exponent: -8,
+        status: 0,
+        sources: 12,
+        price,
+        conf: price as u64 / 10_000, // 1 bp
+    }
+}
+
+/// A message as the Blocksize price service writes it for a Stellar config.
+fn message(publish_s: u64, entries: &[Entry]) -> StdVec<u8> {
+    let mut m = StdVec::new();
+    m.extend_from_slice(b"BSZO");
+    m.extend_from_slice(&[1, 2]); // version, format: Stellar
+    m.extend_from_slice(&1u16.to_le_bytes()); // test signer
+    m.extend_from_slice(&CHAIN.to_le_bytes());
+    m.extend_from_slice(&CONSUMER.to_le_bytes());
+    let publish_us = publish_s * 1_000_000;
+    m.extend_from_slice(&publish_us.to_le_bytes()); // sequence
+    m.extend_from_slice(&(publish_us as i64).to_le_bytes());
+    m.extend_from_slice(&30_000u32.to_le_bytes()); // valid_for_ms
+    m.extend_from_slice(&[entries.len() as u8, 0, 0, 0]);
+    for e in entries {
+        m.extend_from_slice(&e.feed_id.to_le_bytes());
+        m.extend_from_slice(&[e.exponent as u8, e.status]);
+        m.extend_from_slice(&e.sources.to_le_bytes());
+        m.extend_from_slice(&e.price.to_le_bytes());
+        m.extend_from_slice(&e.conf.to_le_bytes());
+        m.extend_from_slice(&[0; 8]); // feed_age_ms, reserved
+    }
+    m
+}
+
+/// A reference oracle whose price the test sets.
+#[contract]
+struct Other;
+
+#[contractimpl]
+impl Other {
+    pub fn set(env: Env, price: i128, timestamp: u64) {
+        env.storage()
+            .instance()
+            .set(&0u32, &PriceData { price, timestamp });
+    }
+
+    pub fn lastprice(env: Env, _asset: Asset) -> Option<PriceData> {
+        env.storage().instance().get(&0u32)
+    }
+}
+
+struct World {
+    env: Env,
+    feed: GuardedFeedClient<'static>,
+    usdc: TokenClient<'static>,
+    keys: [SigningKey; 3],
+    payer: Address,
+    treasury: Address,
+    aapl_token: Address,
+    other: OtherClient<'static>,
+}
+
+fn guard(env: &Env, asset: Asset, free: bool) -> Feed {
+    Feed {
+        asset,
+        free,
+        max_age_secs: 300,
+        max_jump_bps: 1_000,
+        closed_jump_bps: 0,
+        min_sources: 3,
+        max_conf_bps: 100,
+        references: Vec::new(env),
+    }
+}
+
+fn world() -> World {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(NOW);
+    let keys = [1u8, 2, 3].map(|seed| SigningKey::from_bytes(&[seed; 32]));
+    let signers = keys
+        .iter()
+        .map(|k| BytesN::from_array(&env, &k.verifying_key().to_bytes()));
+    let admin = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let usdc = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    StellarAssetClient::new(&env, &usdc).mint(&payer, &(100 * PRICE));
+    let config = Config {
+        admin,
+        signers: Vec::from_iter(&env, signers),
+        quorum: 2,
+        chain_id: CHAIN,
+        consumer_id: CONSUMER,
+        resolution: 30,
+        token: usdc.clone(),
+        treasury: treasury.clone(),
+        period_secs: PERIOD,
+        period_price: PRICE,
+    };
+    let feed = GuardedFeedClient::new(&env, &env.register(GuardedFeed, (config,)));
+    let aapl_token = Address::generate(&env);
+    let symbol = |name| Asset::Other(Symbol::new(&env, name));
+    feed.set_feed(&BTC, &guard(&env, symbol("BTC"), true));
+    feed.set_feed(&GOLD, &guard(&env, symbol("XAU"), true));
+    feed.set_feed(
+        &AAPL,
+        &guard(&env, Asset::Stellar(aapl_token.clone()), false),
+    );
+    World {
+        usdc: TokenClient::new(&env, &usdc),
+        other: OtherClient::new(&env, &env.register(Other, ())),
+        feed,
+        keys,
+        payer,
+        treasury,
+        aapl_token,
+        env,
+    }
+}
+
+impl World {
+    fn signed(&self, message: &[u8], signers: &[usize]) -> Vec<Signature> {
+        let sign = |&i: &usize| Signature {
+            key: BytesN::from_array(&self.env, &self.keys[i].verifying_key().to_bytes()),
+            signature: BytesN::from_array(&self.env, &self.keys[i].sign(message).to_bytes()),
+        };
+        Vec::from_iter(&self.env, signers.iter().map(sign))
+    }
+
+    /// Delivers a message signed by the first two signers, published now.
+    fn update(&self, entries: &[Entry]) -> Vec<u32> {
+        let m = message(self.env.ledger().timestamp(), entries);
+        self.feed
+            .update(&Bytes::from_slice(&self.env, &m), &self.signed(&m, &[0, 1]))
+    }
+
+    fn try_update(&self, m: &[u8], signers: &[usize]) -> Option<Error> {
+        let bytes = Bytes::from_slice(&self.env, m);
+        match self.feed.try_update(&bytes, &self.signed(m, signers)) {
+            Ok(_) => None,
+            Err(Ok(error)) => Some(error),
+            Err(Err(host)) => panic!("{host:?}"),
+        }
+    }
+
+    fn pass(&self, seconds: u64) {
+        let now = self.env.ledger().timestamp();
+        self.env.ledger().set_timestamp(now + seconds);
+    }
+
+    fn asset(&self, name: &str) -> Asset {
+        Asset::Other(Symbol::new(&self.env, name))
+    }
+
+    fn aapl(&self) -> Asset {
+        Asset::Stellar(self.aapl_token.clone())
+    }
+}
+
+#[test]
+fn a_signed_price_is_stored_and_read_through_sep_40() {
+    let w = world();
+    let outcomes = w.update(&[entry(BTC, 6_500_050_000_000), entry(GOLD, 410_025_000_000)]);
+    assert_eq!(outcomes, vec![&w.env, outcome::STORED, outcome::STORED]);
+
+    assert_eq!(w.feed.decimals(), 14);
+    assert_eq!(w.feed.resolution(), 30);
+    assert_eq!(w.feed.base(), w.asset("USD"));
+    assert_eq!(
+        w.feed.assets(),
+        vec![&w.env, w.asset("BTC"), w.asset("XAU"), w.aapl()]
+    );
+    let btc = PriceData {
+        price: 65_000_50000000_000000, // 65,000.50 with 14 decimals
+        timestamp: NOW,
+    };
+    assert_eq!(w.feed.lastprice(&w.asset("BTC")), Some(btc.clone()));
+    assert_eq!(w.feed.price(&w.asset("BTC"), &NOW), Some(btc.clone()));
+    assert_eq!(w.feed.price(&w.asset("BTC"), &(NOW - 1)), None);
+    assert_eq!(w.feed.prices(&w.asset("BTC"), &5), Some(vec![&w.env, btc]));
+    let gold = w.feed.quote(&GOLD).unwrap();
+    assert_eq!(
+        (gold.price, gold.conf, gold.status, gold.sources),
+        (4_100_25000000_000000, 41002500_000000, 0, 12)
+    );
+    // An asset nobody configured, and a feed without a price yet.
+    assert_eq!(w.feed.lastprice(&w.asset("DOGE")), None);
+    assert_eq!(w.feed.lastprice(&w.aapl()), None);
+
+    // Another exponent lands on the same 14 decimals; one that cannot is refused.
+    let bonk = Entry {
+        exponent: -10,
+        ..entry(BTC, 650_005_000_000_000)
+    };
+    w.pass(1);
+    assert_eq!(w.update(&[bonk]), vec![&w.env, outcome::STORED]);
+    assert_eq!(w.feed.quote(&BTC).unwrap().price, 65_000_50000000_000000);
+    let too_fine = Entry {
+        exponent: -15,
+        ..entry(BTC, 1)
+    };
+    w.pass(1);
+    assert_eq!(w.update(&[too_fine]), vec![&w.env, outcome::BAD_PRICE]);
+}
+
+#[test]
+fn only_a_quorum_of_known_signers_over_these_bytes_is_accepted() {
+    let w = world();
+    let good = message(NOW, &[entry(BTC, 6_500_000_000_000)]);
+    assert_eq!(w.try_update(&good, &[2, 0]), None);
+
+    let later = message(NOW + 1, &[entry(BTC, 6_500_000_000_000)]);
+    assert_eq!(w.try_update(&later, &[0]), Some(Error::Quorum));
+    assert_eq!(w.try_update(&later, &[1, 1]), Some(Error::Quorum));
+    assert_eq!(w.try_update(&later, &[]), Some(Error::Quorum));
+
+    // A key that is not configured, with a valid signature of its own.
+    let stranger = SigningKey::from_bytes(&[9; 32]);
+    let mut signatures = w.signed(&later, &[0]);
+    signatures.push_back(Signature {
+        key: BytesN::from_array(&w.env, &stranger.verifying_key().to_bytes()),
+        signature: BytesN::from_array(&w.env, &stranger.sign(&later).to_bytes()),
+    });
+    let bytes = Bytes::from_slice(&w.env, &later);
+    assert_eq!(
+        w.feed.try_update(&bytes, &signatures),
+        Err(Ok(Error::UnknownSigner))
+    );
+
+    // Signatures over other bytes: the price was changed after signing.
+    let mut forged = later.clone();
+    forged[HEADER_LEN + 8] ^= 1;
+    let forged = Bytes::from_slice(&w.env, &forged);
+    assert!(w
+        .feed
+        .try_update(&forged, &w.signed(&later, &[0, 1]))
+        .is_err());
+    assert_eq!(w.feed.quote(&BTC).unwrap().price, 65_000_00000000_000000);
+}
+
+#[test]
+fn a_message_for_another_chain_consumer_or_time_is_refused() {
+    let w = world();
+    let good = message(NOW, &[entry(BTC, 6_500_000_000_000)]);
+    let with = |at: usize, byte: u8| {
+        let mut m = good.clone();
+        m[at] = byte;
+        m
+    };
+    // Validly signed, each of them: the signers' keys also sign for Solana.
+    assert_eq!(w.try_update(&with(5, 1), &[0, 1]), Some(Error::BadMessage)); // Solana format
+    assert_eq!(
+        w.try_update(&with(0, b'X'), &[0, 1]),
+        Some(Error::BadMessage)
+    );
+    assert_eq!(w.try_update(&with(4, 2), &[0, 1]), Some(Error::BadMessage));
+    assert_eq!(w.try_update(&with(6, 3), &[0, 1]), Some(Error::BadMessage)); // unknown flag
+    assert_eq!(w.try_update(&with(36, 2), &[0, 1]), Some(Error::BadMessage)); // feed count
+    assert_eq!(w.try_update(&with(39, 1), &[0, 1]), Some(Error::BadMessage)); // reserved
+    assert_eq!(
+        w.try_update(&good[..HEADER_LEN], &[0, 1]),
+        Some(Error::BadMessage)
+    );
+    assert_eq!(
+        w.try_update(&good[..good.len() - 1], &[0, 1]),
+        Some(Error::BadMessage)
+    );
+    assert_eq!(w.try_update(&with(8, 3), &[0, 1]), Some(Error::WrongChain));
+    assert_eq!(
+        w.try_update(&with(12, 41), &[0, 1]),
+        Some(Error::WrongConsumer)
+    );
+
+    // Valid for 30 s, and not from further ahead than a minute.
+    let old = message(NOW - 31, &[entry(BTC, 6_500_000_000_000)]);
+    assert_eq!(w.try_update(&old, &[0, 1]), Some(Error::Expired));
+    let early = message(NOW + 61, &[entry(BTC, 6_500_000_000_000)]);
+    assert_eq!(w.try_update(&early, &[0, 1]), Some(Error::Expired));
+    assert_eq!(w.feed.quote(&BTC), None);
+    assert_eq!(
+        w.try_update(&message(NOW - 30, &[entry(BTC, 1)]), &[0, 1]),
+        None
+    );
+
+    // Test signers never serve the public network.
+    let mut config = w.feed.config();
+    config.chain_id = 1;
+    w.feed.set_config(&config);
+    assert_eq!(w.try_update(&with(8, 1), &[0, 1]), Some(Error::WrongChain));
+}
+
+#[test]
+fn the_guard_keeps_a_doubtful_price_out() {
+    let w = world();
+    let aapl = |price: i64| entry(BTC, price);
+    assert_eq!(
+        w.update(&[aapl(100_00000000)]),
+        vec![&w.env, outcome::STORED]
+    );
+    let stored = w.feed.quote(&BTC);
+    let refused = |e: Entry, why: u32| {
+        w.pass(1);
+        assert_eq!(w.update(&[e]), vec![&w.env, why]);
+        assert_eq!(w.feed.quote(&BTC), stored);
+    };
+
+    for status in [1, 2, 3, 200] {
+        let e = Entry {
+            status,
+            ..aapl(100_00000000)
+        };
+        refused(e, outcome::STATUS);
+    }
+    let thin = Entry {
+        sources: 2,
+        ..aapl(100_00000000)
+    };
+    refused(thin, outcome::TOO_FEW_SOURCES);
+    let wide = Entry {
+        conf: 1_01000000, // 1.01 %
+        ..aapl(100_00000000)
+    };
+    refused(wide, outcome::CONF_TOO_WIDE);
+    refused(aapl(0), outcome::BAD_PRICE);
+    refused(aapl(-5), outcome::BAD_PRICE);
+    refused(aapl(110_00000001), outcome::JUMP);
+    refused(aapl(89_99999999), outcome::JUMP);
+    assert_eq!(w.feed.feed(&77), None);
+    refused(entry(77, 1), outcome::UNKNOWN);
+
+    // Exactly the limit passes, and an older message never replaces a newer price.
+    w.pass(1);
+    assert_eq!(
+        w.update(&[aapl(110_00000000)]),
+        vec![&w.env, outcome::STORED]
+    );
+    let stale = message(w.env.ledger().timestamp() - 1, &[aapl(109_00000000)]);
+    let bytes = Bytes::from_slice(&w.env, &stale);
+    let outcomes = w.feed.update(&bytes, &w.signed(&stale, &[0, 1]));
+    assert_eq!(outcomes, vec![&w.env, outcome::NOT_NEWER]);
+
+    // One refused feed does not hold back the others in the message.
+    w.pass(1);
+    assert_eq!(
+        w.update(&[aapl(500_00000000), entry(GOLD, 4_100_00000000)]),
+        vec![&w.env, outcome::JUMP, outcome::STORED]
+    );
+}
+
+#[test]
+fn a_feed_that_jumped_goes_stale_and_then_starts_again() {
+    let w = world();
+    w.update(&[entry(BTC, 100_00000000)]);
+    // A real move beyond the limit: refused for as long as the stored price is readable.
+    w.pass(300);
+    assert_eq!(
+        w.update(&[entry(BTC, 150_00000000)]),
+        vec![&w.env, outcome::JUMP]
+    );
+    assert!(w.feed.lastprice(&w.asset("BTC")).is_some());
+    // Then nobody can read the old price any more, and the next one is a new start.
+    w.pass(1);
+    assert_eq!(w.feed.lastprice(&w.asset("BTC")), None);
+    assert_eq!(w.feed.quote(&BTC), None);
+    assert_eq!(
+        w.update(&[entry(BTC, 150_00000000)]),
+        vec![&w.env, outcome::STORED]
+    );
+    assert_eq!(w.feed.quote(&BTC).unwrap().price, 150_00000000_000000);
+}
+
+#[test]
+fn a_closed_market_price_needs_the_feed_to_accept_it() {
+    let w = world();
+    let closed = |price: i64| Entry {
+        status: 1,
+        ..entry(GOLD, price)
+    };
+    assert_eq!(
+        w.update(&[closed(100_00000000)]),
+        vec![&w.env, outcome::STATUS]
+    );
+    let mut gold = w.feed.feed(&GOLD).unwrap();
+    gold.closed_jump_bps = 200;
+    w.feed.set_feed(&GOLD, &gold);
+    w.pass(1);
+    assert_eq!(
+        w.update(&[closed(100_00000000)]),
+        vec![&w.env, outcome::STORED]
+    );
+    assert_eq!(w.feed.quote(&GOLD).unwrap().status, 1);
+    // With nothing to anchor the token, it may move less than in market hours.
+    w.pass(1);
+    assert_eq!(
+        w.update(&[closed(103_00000000)]),
+        vec![&w.env, outcome::JUMP]
+    );
+    w.pass(1);
+    assert_eq!(
+        w.update(&[entry(GOLD, 103_00000000)]),
+        vec![&w.env, outcome::STORED]
+    );
+}
+
+#[test]
+fn a_fresh_reference_that_disagrees_stops_the_price() {
+    let w = world();
+    let mut gold = w.feed.feed(&GOLD).unwrap();
+    gold.references.push_back(Reference {
+        oracle: w.other.address.clone(),
+        asset: w.asset("XAU"),
+        decimals: 8,
+        max_dev_bps: 200,
+        max_age_secs: 600,
+    });
+    w.feed.set_feed(&GOLD, &gold);
+    let gold = |price: i64| w.update(&[entry(GOLD, price)]);
+
+    // No reference price yet: nothing to compare with.
+    assert_eq!(gold(4_100_00000000), vec![&w.env, outcome::STORED]);
+    w.other.set(&4_000_00000000, &NOW);
+    w.pass(1);
+    assert_eq!(gold(4_100_00000000), vec![&w.env, outcome::REFERENCE]); // 2.5 % apart
+    assert_eq!(gold(4_080_00000000), vec![&w.env, outcome::STORED]); // 2 %
+                                                                     // An old reference price, and an oracle that does not answer, say nothing.
+    w.pass(600);
+    assert_eq!(gold(4_300_00000000), vec![&w.env, outcome::STORED]);
+    let mut broken = w.feed.feed(&GOLD).unwrap();
+    let mut gone = broken.references.get_unchecked(0);
+    gone.oracle = Address::generate(&w.env);
+    broken.references.set(0, gone);
+    w.feed.set_feed(&GOLD, &broken);
+    w.pass(1);
+    assert_eq!(gold(4_310_00000000), vec![&w.env, outcome::STORED]);
+}
+
+#[test]
+fn a_paid_feed_has_a_price_only_while_it_is_paid_for() {
+    let w = world();
+    let aapl = |price: i64| w.update(&[entry(AAPL, price), entry(BTC, 6_500_000_000_000)]);
+    // Unpaid: the free feed in the same message is stored, the paid one is not.
+    assert_eq!(
+        aapl(230_00000000),
+        vec![&w.env, outcome::UNPAID, outcome::STORED]
+    );
+    assert_eq!(w.feed.lastprice(&w.aapl()), None);
+
+    assert_eq!(
+        w.feed.subscribe(&w.payer, &AAPL, &2, &false),
+        NOW + 2 * PERIOD
+    );
+    assert_eq!(w.usdc.balance(&w.treasury), 2 * PRICE);
+    assert_eq!(w.usdc.balance(&w.payer), 98 * PRICE);
+    w.pass(1);
+    assert_eq!(
+        aapl(230_00000000),
+        vec![&w.env, outcome::STORED, outcome::STORED]
+    );
+    // What Blend asks: the token's contract address.
+    assert_eq!(
+        w.feed.lastprice(&w.aapl()).unwrap().price,
+        230_00000000_000000
+    );
+
+    // Anyone may add time, and it is added to what is paid, not to now.
+    let friend = Address::generate(&w.env);
+    StellarAssetClient::new(&w.env, &w.usdc.address).mint(&friend, &PRICE);
+    assert_eq!(
+        w.feed.subscribe(&friend, &AAPL, &1, &false),
+        NOW + 3 * PERIOD
+    );
+    assert_eq!(w.feed.subscription(&AAPL).unwrap().payer, w.payer);
+
+    // The last paid second has passed: no new price, and the stored one is not handed out.
+    w.pass(3 * PERIOD - 2);
+    assert_eq!(
+        aapl(231_00000000),
+        vec![&w.env, outcome::STORED, outcome::STORED]
+    );
+    w.pass(1);
+    assert_eq!(w.feed.lastprice(&w.aapl()), None);
+    assert_eq!(
+        aapl(231_00000000),
+        vec![&w.env, outcome::UNPAID, outcome::STORED]
+    );
+    // Paying again brings it back, from now.
+    let now = w.env.ledger().timestamp();
+    assert_eq!(w.feed.subscribe(&w.payer, &AAPL, &1, &false), now + PERIOD);
+    assert!(w.feed.lastprice(&w.aapl()).is_some());
+
+    assert_eq!(
+        w.feed.try_subscribe(&w.payer, &BTC, &1, &false),
+        Err(Ok(Error::FreeFeed))
+    );
+    assert_eq!(
+        w.feed.try_subscribe(&w.payer, &AAPL, &0, &false),
+        Err(Ok(Error::BadPeriods))
+    );
+    assert_eq!(
+        w.feed.try_subscribe(&w.payer, &77, &1, &false),
+        Err(Ok(Error::UnknownFeed))
+    );
+}
+
+#[test]
+fn auto_renewal_draws_one_period_at_a_time_from_the_allowance() {
+    let w = world();
+    assert_eq!(w.feed.try_renew(&AAPL), Err(Ok(Error::NoAutoRenew)));
+    w.feed.subscribe(&w.payer, &AAPL, &1, &true);
+    // The payer lets the contract take two more periods, and no more.
+    w.usdc
+        .approve(&w.payer, &w.feed.address, &(2 * PRICE), &1_000);
+
+    // Only in the last quarter of the paid time.
+    w.pass(PERIOD * 3 / 4 - 1);
+    assert_eq!(w.feed.try_renew(&AAPL), Err(Ok(Error::NotDue)));
+    w.pass(1);
+    assert!(w.feed.renew(&AAPL));
+    assert_eq!(
+        w.feed.subscription(&AAPL).unwrap().paid_until,
+        NOW + 2 * PERIOD
+    );
+    assert_eq!(w.usdc.balance(&w.treasury), 2 * PRICE);
+    assert_eq!(w.feed.try_renew(&AAPL), Err(Ok(Error::NotDue)));
+
+    // After the paid time has run out, a renewal starts from now.
+    w.pass(2 * PERIOD);
+    let now = w.env.ledger().timestamp();
+    assert!(w.feed.renew(&AAPL));
+    assert_eq!(w.feed.subscription(&AAPL).unwrap().paid_until, now + PERIOD);
+
+    // The allowance is used up: nothing is taken, auto-renewal ends, the feed lapses.
+    w.pass(PERIOD);
+    assert!(!w.feed.renew(&AAPL));
+    assert_eq!(w.usdc.balance(&w.treasury), 3 * PRICE);
+    let lapsed = w.feed.subscription(&AAPL).unwrap();
+    assert_eq!(
+        (lapsed.auto_renew, lapsed.paid_until),
+        (false, now + PERIOD)
+    );
+    assert_eq!(w.feed.try_renew(&AAPL), Err(Ok(Error::NoAutoRenew)));
+    assert_eq!(w.update(&[entry(AAPL, 1)]), vec![&w.env, outcome::UNPAID]);
+}
+
+#[test]
+fn the_payer_can_end_auto_renewal_and_keeps_what_is_paid() {
+    let w = world();
+    w.feed.subscribe(&w.payer, &AAPL, &1, &true);
+    w.usdc
+        .approve(&w.payer, &w.feed.address, &(5 * PRICE), &1_000);
+    w.feed.cancel(&AAPL);
+    assert_eq!(
+        w.feed.subscription(&AAPL),
+        Some(Subscription {
+            payer: w.payer.clone(),
+            paid_until: NOW + PERIOD,
+            auto_renew: false,
+        })
+    );
+    w.pass(PERIOD);
+    assert_eq!(w.feed.try_renew(&AAPL), Err(Ok(Error::NoAutoRenew)));
+    assert_eq!(w.feed.try_cancel(&AAPL), Err(Ok(Error::NoAutoRenew)));
+    assert_eq!(w.usdc.balance(&w.treasury), PRICE);
+}
+
+#[test]
+fn the_configuration_is_checked() {
+    let w = world();
+    let config = w.feed.config();
+    let bad = |change: fn(&mut Config)| {
+        let mut config = config.clone();
+        change(&mut config);
+        assert_eq!(w.feed.try_set_config(&config), Err(Ok(Error::BadConfig)));
+    };
+    bad(|c| c.quorum = 0);
+    bad(|c| c.quorum = 4);
+    bad(|c| c.period_secs = 0);
+    bad(|c| c.period_price = 0);
+    bad(|c| c.signers.push_back(c.signers.get_unchecked(0)));
+
+    let btc = w.feed.feed(&BTC).unwrap();
+    let bad = |feed_id: u32, change: fn(&mut Feed)| {
+        let mut feed = btc.clone();
+        change(&mut feed);
+        assert_eq!(
+            w.feed.try_set_feed(&feed_id, &feed),
+            Err(Ok(Error::BadConfig))
+        );
+    };
+    bad(BTC, |f| f.max_age_secs = 0);
+    bad(BTC, |f| f.max_jump_bps = 0);
+    bad(BTC, |f| f.max_conf_bps = 0);
+    bad(BTC, |f| f.min_sources = 0);
+    // One asset, one feed; and a feed keeps its asset.
+    bad(55, |_| ());
+    w.feed.set_feed(&55, &guard(&w.env, w.asset("ETH"), true));
+    bad(55, |_| ());
+    assert_eq!(w.feed.feed_of(&w.asset("ETH")), Some(55));
+}
