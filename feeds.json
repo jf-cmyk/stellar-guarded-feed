@@ -1,5 +1,6 @@
 {
  "//": "Feed ids, tickers and source counts are those of the Blocksize signed-price feed. demoPrice is only used by the test signer, which simulates prices for local runs.",
+ "///": "A feed with a token answers for that token's contract address (what a Blend pool asks for); any other for its symbol. Stock feeds get a token from setup.mjs.",
  "consumerId": 40,
  "guards": {
   "crypto": {"max_age_secs":300,"max_jump_bps":1000,"closed_jump_bps":0,"max_conf_bps":100},
@@ -23,7 +24,7 @@
   {"id":12,"symbol":"SUI","kind":"crypto","free":true,"sources":4,"exponent":-8,"demoPrice":3.6},
   {"id":13,"symbol":"HYPE","kind":"crypto","free":true,"sources":8,"exponent":-8,"demoPrice":24},
   {"id":14,"symbol":"JUP","kind":"crypto","free":true,"sources":5,"exponent":-8,"demoPrice":0.9},
-  {"id":15,"symbol":"USDC","kind":"crypto","free":true,"sources":44,"exponent":-8,"demoPrice":1},
+  {"id":15,"symbol":"USDC","kind":"crypto","free":true,"sources":44,"exponent":-8,"demoPrice":1,"token":"CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"},
   {"id":16,"symbol":"USDT","kind":"crypto","free":true,"sources":46,"exponent":-8,"demoPrice":1},
   {"id":180,"symbol":"ZEC","kind":"crypto","free":true,"sources":6,"exponent":-8,"demoPrice":52},
   {"id":181,"symbol":"NEAR","kind":"crypto","free":true,"sources":11,"exponent":-8,"demoPrice":5.4},

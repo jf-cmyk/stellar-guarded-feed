@@ -20,6 +20,9 @@ const OUTCOMES = ["stored", "unknown feed", "unpaid", "not newer", "status", "to
 
 const walk = new Map(); // the test signer's simulated prices, by feed id
 
+/** Test signer only: the price the simulation continues from, for a scripted scenario. */
+export const setSimulated = (feedId, price) => walk.set(feedId, price);
+
 /** Where a simulated price starts: at the feed's reference oracle, if it has one, so the
  * simulation does not trip the reference check; else at the feed's demo price. */
 async function start(client, options, feed) {

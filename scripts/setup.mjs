@@ -90,7 +90,7 @@ const contract = stellar(
 for (const feed of feeds) {
   const reference = withReferences && references.feeds[feed.symbol];
   const rules = {
-    asset: tokens[feed.symbol] ? { Stellar: tokens[feed.symbol] } : { Other: feed.symbol },
+    asset: tokens[feed.symbol] ?? feed.token ? { Stellar: tokens[feed.symbol] ?? feed.token } : { Other: feed.symbol },
     free: feed.free,
     ...guards[feed.kind],
     // Never more than the feed has: a price from one exchange is marked as such on-chain.
