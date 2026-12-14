@@ -165,8 +165,8 @@ let a pool change its oracle.
   the price service: one break-in could sign any price. The Blocksize signed-price oracle
   is a pilot, not a production service; the keys are marked as test keys and the contract
   refuses those on the public network.
-- The guard's limits are first settings, not tuned ones. On real data it has refused PENGU
-  in every round so far, for a spread wider than 1 %.
+- The guard's limits are first settings, not tuned ones. On real data it refuses a few thin
+  crypto feeds (PENGU, MSOL) in most rounds, for a spread wider than 1 %.
 - The admin can change signers, quorum and prices at once. The Solana verifier puts this
   behind a timelock; this contract needs the same before mainnet.
 - A feed whose subscription lapses stops liquidations too, not only new loans. The events
