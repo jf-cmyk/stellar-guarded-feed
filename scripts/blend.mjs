@@ -7,13 +7,10 @@
 // Blend's own test tokens can fund; in a stack of our own we issue those tokens.
 //
 //   node scripts/blend.mjs      (after scripts/setup.mjs)
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { admin, file, invoke, NETWORK, stellar, token } from "./cli.mjs";
 
-const root = new URL("../", import.meta.url);
-const NETWORK = "testnet";
-const admin = process.env.ADMIN_IDENTITY ?? "guarded-feed-testnet";
 // The code of Blend's testnet deployment (pool factory CDV6RX4C…, backstop CBDVWXT4…,
 // emitter CC3WJVJI…, pool CCEBVDYM…): sha256 of what `stellar contract fetch` returns.
 const HASH = {
@@ -26,10 +23,6 @@ const HASH = {
 const COMET_FACTORY = "CDX2TKELFKHP2MWISDCXWWZ73CL7F57GHYRJAWJWNOTLNJNNM7XLT4JY";
 const UNIT = 10_000_000n; // every token here has 7 decimals
 
-const stellar = (...args) =>
-  execFileSync("stellar", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-const invoke = (contract, ...call) =>
-  stellar("contract", "invoke", "--id", contract, "--source", admin, "--network", NETWORK, "--send=yes", "--", ...call);
 const json = (text) => JSON.parse(text);
 const salt = () => randomBytes(32).toString("hex");
 const deploy = (hash, salt, ...constructor) =>
@@ -37,19 +30,10 @@ const deploy = (hash, salt, ...constructor) =>
 const addressOf = (salt) =>
   stellar("contract", "id", "wasm", "--salt", salt, "--source-account", admin, "--network", NETWORK);
 
-const file = new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root);
 const deployment = json(readFileSync(file, "utf8"));
 const adminAddress = stellar("keys", "address", admin);
 
 // The two tokens of the backstop, issued by the admin: stand-ins for BLND and its USDC.
-const token = (code) => {
-  const asset = `${code}:${adminAddress}`;
-  try {
-    return stellar("contract", "asset", "deploy", "--asset", asset, "--source", admin, "--network", NETWORK);
-  } catch {
-    return stellar("contract", "id", "asset", "--asset", asset, "--network", NETWORK);
-  }
-};
 const blnd = token("GFBLND");
 const backstopUsdc = token("GFUSDC");
 

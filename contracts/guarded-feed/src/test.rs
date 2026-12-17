@@ -7,7 +7,7 @@ use {
     super::*,
     ed25519_dalek::{Signer, SigningKey},
     soroban_sdk::{
-        testutils::{Address as _, Ledger},
+        testutils::{storage::Persistent as _, Address as _, Ledger},
         token::{StellarAssetClient, TokenClient},
         vec, Env,
     },
@@ -32,6 +32,7 @@ struct Entry {
     sources: u16,
     price: i64,
     conf: u64,
+    age_ms: u32,
 }
 
 fn entry(feed_id: u32, price: i64) -> Entry {
@@ -42,6 +43,7 @@ fn entry(feed_id: u32, price: i64) -> Entry {
         sources: 12,
         price,
         conf: price as u64 / 10_000, // 1 bp
+        age_ms: 0,
     }
 }
 
@@ -64,7 +66,8 @@ fn message(publish_s: u64, entries: &[Entry]) -> StdVec<u8> {
         m.extend_from_slice(&e.sources.to_le_bytes());
         m.extend_from_slice(&e.price.to_le_bytes());
         m.extend_from_slice(&e.conf.to_le_bytes());
-        m.extend_from_slice(&[0; 8]); // feed_age_ms, reserved
+        m.extend_from_slice(&e.age_ms.to_le_bytes());
+        m.extend_from_slice(&[0; 4]); // reserved
     }
     m
 }
@@ -114,6 +117,7 @@ fn world() -> World {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(NOW);
+    env.ledger().set_min_persistent_entry_ttl(120_960); // as on the network: 7 days
     let keys = [1u8, 2, 3].map(|seed| SigningKey::from_bytes(&[seed; 32]));
     let signers = keys
         .iter()
@@ -410,6 +414,52 @@ fn a_feed_that_jumped_goes_stale_and_then_starts_again() {
 }
 
 #[test]
+fn the_age_of_the_market_data_counts_not_only_that_of_the_signature() {
+    let w = world();
+    let aged = |age_ms: u32| Entry {
+        age_ms,
+        ..entry(BTC, 100_00000000)
+    };
+    // Signed just now, but the market last said so longer ago than the feed allows.
+    assert_eq!(w.update(&[aged(300_001)]), vec![&w.env, outcome::STALE]);
+    assert_eq!(w.feed.lastprice(&w.asset("BTC")), None);
+    // 100 seconds old on arrival: readable for the 200 that are left, under its real time.
+    w.pass(1);
+    let now = w.env.ledger().timestamp();
+    assert_eq!(w.update(&[aged(100_000)]), vec![&w.env, outcome::STORED]);
+    let price = w.feed.lastprice(&w.asset("BTC")).unwrap();
+    assert_eq!(price.timestamp, now - 100);
+    w.pass(200);
+    assert!(w.feed.lastprice(&w.asset("BTC")).is_some());
+    w.pass(1);
+    assert_eq!(w.feed.lastprice(&w.asset("BTC")), None);
+}
+
+#[test]
+fn a_feed_in_use_never_expires_from_the_ledger() {
+    let w = world();
+    let left = |key: Key| {
+        w.env.as_contract(&w.feed.address, || {
+            w.env.storage().persistent().get_ttl(&key)
+        })
+    };
+    let btc = w.asset("BTC");
+    let keys = || [Key::Feed(BTC), Key::FeedOf(btc.clone()), Key::Assets];
+    // A new entry on the network starts with 7 days, so "extend when a day is left" is not enough.
+    for key in keys() {
+        assert_eq!(left(key), TTL_EXTEND);
+    }
+    // Two days later an update puts the two days back.
+    w.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += 2 * TTL_DAY);
+    w.update(&[entry(BTC, 100_00000000)]);
+    for key in keys().into_iter().chain([Key::Quote(BTC)]) {
+        assert_eq!(left(key), TTL_EXTEND);
+    }
+}
+
+#[test]
 fn a_closed_market_price_needs_the_feed_to_accept_it() {
     let w = world();
     let closed = |price: i64| Entry {
@@ -429,6 +479,13 @@ fn a_closed_market_price_needs_the_feed_to_accept_it() {
         vec![&w.env, outcome::STORED]
     );
     assert_eq!(w.feed.quote(&GOLD).unwrap().status, 1);
+    // The last price before the weekend is old, and still the price.
+    w.pass(1);
+    let friday = Entry {
+        age_ms: 100_000_000,
+        ..closed(100_00000000)
+    };
+    assert_eq!(w.update(&[friday]), vec![&w.env, outcome::STORED]);
     // With nothing to anchor the token, it may move less than in market hours.
     w.pass(1);
     assert_eq!(

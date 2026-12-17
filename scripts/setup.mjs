@@ -10,30 +10,19 @@
 //   QUORUM              signatures a message needs (default 2 with the test signer, else 1)
 //   PAY_TOKEN           SEP-41 token subscriptions are paid in (default: testnet USDC)
 //   PERIOD_SECS, PERIOD_PRICE   one subscription period (default 600 s, 10 units with 7 decimals)
+import { Networks } from "@stellar/stellar-sdk";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { USDC } from "./account.mjs";
+import { admin, file, identity, invoke, NETWORK, root, stellar, token, trust } from "./cli.mjs";
 
-const root = new URL("../", import.meta.url);
-const NETWORK = "testnet";
-const TESTNET_USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
-const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
-const admin = process.env.ADMIN_IDENTITY ?? "guarded-feed-testnet";
+const WASM = "target/wasm32v1-none/release/guarded_feed.wasm";
 const publisher = process.env.PUBLISHER_IDENTITY ?? "guarded-feed-publisher";
 const withReferences = process.argv.includes("--references");
 
-/** Runs the Stellar CLI and returns what it printed; its progress goes to the terminal. */
-const stellar = (...args) =>
-  execFileSync("stellar", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-const invoke = (contract, ...call) =>
-  stellar("contract", "invoke", "--id", contract, "--source", admin, "--network", NETWORK, "--", ...call);
-
-for (const identity of [admin, publisher]) {
-  try {
-    stellar("keys", "address", identity);
-  } catch {
-    stellar("keys", "generate", identity, "--network", NETWORK, "--fund");
-  }
-}
+const adminAddress = identity(admin);
+const publisherAddress = identity(publisher);
 // The publisher runs without the CLI: it reads its key from .env. The key is never printed.
 const env = new URL(".env", root);
 if (!existsSync(env) || !readFileSync(env, "utf8").includes("STELLAR_SECRET=")) {
@@ -41,7 +30,6 @@ if (!existsSync(env) || !readFileSync(env, "utf8").includes("STELLAR_SECRET=")) 
 }
 
 const { consumerId, guards, references, feeds } = JSON.parse(readFileSync(new URL("feeds.json", root), "utf8"));
-const adminAddress = stellar("keys", "address", admin);
 const testSigner = !process.env.SIGNER_KEYS;
 const signers = testSigner
   ? JSON.parse(execFileSync("node", ["scripts/test-signer.mjs", "keygen"], { cwd: root, encoding: "utf8" }))
@@ -50,24 +38,10 @@ const signers = testSigner
 // A token of its own for every asset a pool will hold: Blend asks for a price by the
 // token's contract address. The admin issues them, so the demo can hand them out.
 const tokens = {};
-for (const feed of feeds.filter((f) => f.kind === "stock")) {
-  const asset = `${feed.symbol}x:${adminAddress}`;
-  try {
-    tokens[feed.symbol] = stellar("contract", "asset", "deploy", "--asset", asset, "--source", admin, "--network", NETWORK);
-  } catch {
-    // Already deployed by an earlier run.
-    tokens[feed.symbol] = stellar("contract", "id", "asset", "--asset", asset, "--network", NETWORK);
-  }
-}
+for (const feed of feeds.filter((f) => f.kind === "stock")) tokens[feed.symbol] = token(`${feed.symbol}x`);
 
 // The treasury is an account: it can only receive the pay token with a trustline for it.
-if (!process.env.PAY_TOKEN) {
-  try {
-    stellar("tx", "new", "change-trust", "--line", `USDC:${TESTNET_USDC_ISSUER}`, "--source", admin, "--network", NETWORK);
-  } catch {
-    // It has one already.
-  }
-}
+if (!process.env.PAY_TOKEN) trust(`USDC:${USDC.issuer}`, admin);
 
 stellar("contract", "build");
 const config = {
@@ -77,13 +51,13 @@ const config = {
   chain_id: 2,
   consumer_id: consumerId,
   resolution: 30,
-  token: process.env.PAY_TOKEN ?? TESTNET_USDC,
+  token: process.env.PAY_TOKEN ?? USDC.contractId(Networks.TESTNET),
   treasury: adminAddress,
   period_secs: Number(process.env.PERIOD_SECS ?? 600),
   period_price: process.env.PERIOD_PRICE ?? "100000000",
 };
 const contract = stellar(
-  "contract", "deploy", "--wasm", "target/wasm32v1-none/release/guarded_feed.wasm",
+  "contract", "deploy", "--wasm", WASM,
   "--source", admin, "--network", NETWORK, "--", "--config", JSON.stringify(config),
 );
 
@@ -106,13 +80,14 @@ for (const feed of feeds) {
 const deployment = {
   network: NETWORK,
   contract,
+  wasmHash: createHash("sha256").update(readFileSync(new URL(WASM, root))).digest("hex"),
   admin: adminAddress,
-  publisher: stellar("keys", "address", publisher),
+  publisher: publisherAddress,
   payToken: config.token,
   signers,
   testSigner,
   references: withReferences,
   tokens,
 };
-writeFileSync(new URL(`deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, root), JSON.stringify(deployment, null, 2) + "\n");
+writeFileSync(file, JSON.stringify(deployment, null, 2) + "\n");
 console.log(`deployed ${contract}: https://stellar.expert/explorer/testnet/contract/${contract}`);

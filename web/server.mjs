@@ -60,7 +60,7 @@ async function read() {
         id: f.id, symbol: f.symbol, kind: f.kind, free: f.free,
         price: quote ? Number(quote.price) / 1e14 : null,
         conf: quote ? Number(quote.conf) / 1e14 : null,
-        publishedAt: quote ? Number(quote.publish_time_us / 1000n) : null,
+        publishedAt: quote ? Number(quote.time) * 1000 : null,
         status: quote?.status ?? null, sources: quote?.sources ?? null,
         paidUntil: subscription ? Number(subscription.paid_until) * 1000 : null,
         autoRenew: subscription?.auto_renew ?? false,

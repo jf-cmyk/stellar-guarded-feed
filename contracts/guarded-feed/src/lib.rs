@@ -3,7 +3,8 @@
 //!
 //! Anyone may deliver a message: the signatures are the authority, not the sender. A price
 //! is stored only if it passes the feed's guard, and read only while it is fresh and paid
-//! for. Every failure leaves the feed without a price (fail closed), never with a wrong one.
+//! for. A refused price is never stored: readers keep the last good one until it is too old,
+//! and then get none (fail closed).
 //!
 //! Signed message v1, little-endian: a 40-byte header and `n_feeds` 32-byte entries.
 //! Header: magic "BSZO" [4], version u8 (1), format u8 (2 = Stellar), flags u16 (bit 0: test
@@ -39,9 +40,10 @@ const BPS: i128 = 10_000;
 const STATUS_LIVE: u32 = 0;
 const STATUS_MARKET_CLOSED: u32 = 1;
 
-// About one day and thirty days of ledgers: stored entries are kept alive by the updates.
-const TTL_THRESHOLD: u32 = 17_280;
-const TTL_EXTEND: u32 = 518_400;
+// In ledgers. Updates keep what they use on the ledger for thirty days, topped up once a day.
+const TTL_DAY: u32 = 17_280;
+const TTL_EXTEND: u32 = 30 * TTL_DAY;
+const TTL_THRESHOLD: u32 = TTL_EXTEND - TTL_DAY;
 
 /// What `update` did with each feed of a message, in message order.
 pub mod outcome {
@@ -62,6 +64,8 @@ pub mod outcome {
     pub const REFERENCE: u32 = 8;
     /// Zero, negative or not representable with `DECIMALS`.
     pub const BAD_PRICE: u32 = 9;
+    /// The market data behind the price is older than the feed allows.
+    pub const STALE: u32 = 10;
 }
 
 #[contracterror]
@@ -164,7 +168,10 @@ pub struct Quote {
     /// With `DECIMALS` decimals, as `conf` is.
     pub price: i128,
     pub conf: i128,
+    /// When the message was signed: orders the updates.
     pub publish_time_us: u64,
+    /// When the market last gave this price, in seconds: what its age is counted from.
+    pub time: u64,
     pub status: u32,
     pub sources: u32,
 }
@@ -288,6 +295,13 @@ fn judge(env: &Env, now: u64, publish_time_us: u64, entry: &[u8]) -> u32 {
     let Some(feed) = store.get::<_, Feed>(&Key::Feed(feed_id)) else {
         return outcome::UNKNOWN;
     };
+    for key in [
+        Key::Feed(feed_id),
+        Key::FeedOf(feed.asset.clone()),
+        Key::Assets,
+    ] {
+        store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+    }
     if !active(env, feed_id, &feed, now) {
         return outcome::UNPAID;
     }
@@ -301,6 +315,16 @@ fn judge(env: &Env, now: u64, publish_time_us: u64, entry: &[u8]) -> u32 {
     let closed = status == STATUS_MARKET_CLOSED;
     if status != STATUS_LIVE && !(closed && feed.closed_jump_bps > 0) {
         return outcome::STATUS;
+    }
+    // The last price of a closed market is old by nature; the feed has accepted that above.
+    let age_ms = if closed {
+        0
+    } else {
+        u32::from_le_bytes(le(entry, 24)) as u64
+    };
+    let time = publish_time_us.saturating_sub(age_ms * 1000) / 1_000_000;
+    if now > time + feed.max_age_secs {
+        return outcome::STALE;
     }
     if sources < feed.min_sources {
         return outcome::TOO_FEW_SOURCES;
@@ -319,7 +343,7 @@ fn judge(env: &Env, now: u64, publish_time_us: u64, entry: &[u8]) -> u32 {
     } else {
         feed.max_jump_bps
     };
-    let fresh = |q: &&Quote| now <= q.publish_time_us / 1_000_000 + feed.max_age_secs;
+    let fresh = |q: &&Quote| now <= q.time + feed.max_age_secs;
     if stored
         .as_ref()
         .filter(fresh)
@@ -354,6 +378,7 @@ fn judge(env: &Env, now: u64, publish_time_us: u64, entry: &[u8]) -> u32 {
             price,
             conf,
             publish_time_us,
+            time,
             status,
             sources,
         },
@@ -626,7 +651,7 @@ impl GuardedFeed {
         let feed: Feed = store.get(&Key::Feed(feed_id))?;
         let quote: Quote = store.get(&Key::Quote(feed_id))?;
         let now = env.ledger().timestamp();
-        let fresh = now <= quote.publish_time_us / 1_000_000 + feed.max_age_secs;
+        let fresh = now <= quote.time + feed.max_age_secs;
         (fresh && active(&env, feed_id, &feed, now)).then_some(quote)
     }
 
@@ -636,7 +661,7 @@ impl GuardedFeed {
         let quote = Self::quote(env.clone(), Self::feed_of(env, asset)?)?;
         Some(PriceData {
             price: quote.price,
-            timestamp: quote.publish_time_us / 1_000_000,
+            timestamp: quote.time,
         })
     }
 

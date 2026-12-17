@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { buildMessage, loadSeeds, signMessage } from "./test-signer.mjs";
 
 const root = new URL("../", import.meta.url);
-const OUTCOMES = ["stored", "unknown feed", "unpaid", "not newer", "status", "too few sources", "confidence too wide", "jump", "reference disagrees", "bad price"];
+const OUTCOMES = ["stored", "unknown feed", "unpaid", "not newer", "status", "too few sources", "confidence too wide", "jump", "reference disagrees", "bad price", "market data too old"];
 
 const walk = new Map(); // the test signer's simulated prices, by feed id
 

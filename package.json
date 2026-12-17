@@ -13,6 +13,7 @@
     "blend": "node scripts/blend.mjs",
     "blend-demo": "node scripts/blend-demo.mjs",
     "faucet": "node scripts/faucet.mjs",
+    "demo": "npm run setup && npm run blend && npm run faucet && npm start",
     "start": "node web/server.mjs",
     "demo-check": "node scripts/demo-check.mjs"
   },

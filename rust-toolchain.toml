@@ -1,0 +1,5 @@
+# The compiler the deployed contract was built with: the same code gives the same hash.
+[toolchain]
+channel = "1.100.0"
+targets = ["wasm32v1-none"]
+components = ["rustfmt", "clippy"]

@@ -5,9 +5,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: stellar/stellar-cli@f2a7b74175c34585f3b30a1abf42a2d41cbcc390 # v30.0.1
         with:
-          components: rustfmt, clippy
+          version: 30.0.1
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -16,3 +17,6 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
       - run: npm test
+      # The contracts on testnet run the code of this repository.
+      - run: stellar contract build
+      - run: sha256sum target/wasm32v1-none/release/guarded_feed.wasm
