@@ -5,8 +5,8 @@
 A price oracle for Stellar that a Blend pool reads directly, for the assets lending on
 Stellar is waiting for: tokenized stocks and ETFs, next to crypto and gold.
 
-Built for Stellar Hacks: Full Orbit. Work in progress, started 14 December 2026: the
-state of each part is in [Status](#status).
+Built for Stellar Hacks: Full Orbit, from 14 December 2026. What is real and what is a demo
+setting is said in [Status](#status).
 
 **Live demo:** [demo-production-1086166c.up.railway.app](https://demo-production-1086166c.up.railway.app)
 needs no wallet. **Subscribe** pays for a stock feed with a new testnet account;
@@ -19,10 +19,10 @@ with the reason.
 
 | Criterion | Where to look |
 |---|---|
-| Working product | The [live demo](https://demo-production-1086166c.up.railway.app): both buttons run on testnet in about half a minute. Contracts: [feed](https://stellar.expert/explorer/testnet/contract/CAJCZZYL62TY4YN3F6QKWBI4L7TVYUTB3UNFSY3TE2ZAVRSKW3FAHEB3), [Blend pool](https://stellar.expert/explorer/testnet/contract/CB6PIM6NIOHELP6FA2TE2QB27ZA2BVYNHCEJKM5V2C2HK6UXLBSKPNMO). Real signed prices arriving, one refused by the guard: [update](https://stellar.expert/explorer/testnet/tx/8206d88d7fe15ae8d4c216ba6492e16ee0788784d5b97b52b3be2375efb624b4). A loan from start to a filled liquidation, priced by the feed (on the simulated deployment, because it needs a falling price): [borrow](https://stellar.expert/explorer/testnet/tx/5f0a7e07b86a3c9ac28f9716a9f9d243b4cd404a991908a729408e5646402e6a), [price falls](https://stellar.expert/explorer/testnet/tx/d9d5c70a978973004ded6f06df0664f47231fe0b978c80e55ac9fc746311fb4d), [auction opened](https://stellar.expert/explorer/testnet/tx/ee2b27fc5d1ccdbbf06566f2ad1a8877dd555ab0a861185e1a153add8cd89f7b), [auction filled](https://stellar.expert/explorer/testnet/tx/59cda92338276972dfd95621c2ddbd33aa90ba72a19f607303503a2827ada800). A subscription [paid](https://stellar.expert/explorer/testnet/tx/8f23aca65b9cae5ddd81848faa35152e00d74ebf519fc90a34d3d6189b475fad) and [renewed from the allowance](https://stellar.expert/explorer/testnet/tx/ad4be992555afbde715852f8fb725e3300ba4c38566cdd4c74cf50f1f0c15773). |
-| Innovation | A SEP-40 feed that verifies signed prices itself, fails closed on ten checks ([the guard](#the-guard)), and is paid per feed by an on-chain USDC subscription with allowance-based renewal ([the subscription](#the-subscription)). Stock and ETF feeds a Blend pool can read without an adapter. |
+| Working product | The [live demo](https://demo-production-1086166c.up.railway.app): both buttons run on testnet in about half a minute. Contracts: [feed](https://stellar.expert/explorer/testnet/contract/CC4DPPGFPLZAZATZXJHLI26Y3YY7UIMQD4YGAPLMIOHH6BFAX7I554AB), [Blend pool](https://stellar.expert/explorer/testnet/contract/CDZQHYTAOQ52BSSHFG7GWL7ZQHENGCWEMT67F2O7S56XRXZOARHKVTUM). Real signed prices arriving, one refused by the guard: [update](https://stellar.expert/explorer/testnet/tx/9c41ce02ab2250ea902d48719e5e6bd517eb913133fe618392c2dcb3586fa5e8). A loan from start to a filled liquidation, priced by the feed (on the simulated deployment, because it needs wrong and falling prices): [borrow](https://stellar.expert/explorer/testnet/tx/ba0a1c59fab4e65fa79d2248f6c4787422933286ee58fc199e11cecf1f9ba6fc), [a correctly signed price 100 times too high, refused](https://stellar.expert/explorer/testnet/tx/49714ed8dba4ea994337ad538e62c93b0cbc50d28ee9c48add9fb01e2ca3ac1e), [price falls](https://stellar.expert/explorer/testnet/tx/dd73d5305a81f957c1d662a2a177d32db6a2884c1cc323a3608e49a288d34680), [auction opened](https://stellar.expert/explorer/testnet/tx/dc9225b2e0621cef2621fa7c6c160c7cff4d37888779dab5180e3eda2b707659), [auction filled](https://stellar.expert/explorer/testnet/tx/4d50a668ffc81f6b11ae05a55f6467344f45c37997457822c857329217429352). A subscription [paid](https://stellar.expert/explorer/testnet/tx/d0fc6afe16f487d6aad7c344d99854ad542dd2887b415616b61c9a4b732ad5a1) and [renewed from the allowance](https://stellar.expert/explorer/testnet/tx/f2c225f22d2ae6e7397bb1112ba5db86bfa292a1656068ec02dd39effdda17cf). |
+| Innovation | A SEP-40 feed that verifies signed prices itself, fails closed on ten checks ([the guard](#the-guard)), and is paid per feed by an on-chain USDC subscription with allowance-based renewal ([the subscription](#the-subscription)). Stock and ETF feeds a Blend pool can read without an adapter. A guard that compares oracles needs several of them for the asset; this is a source with the guard built in, and can be one of the sources such a guard compares. |
 | Market fit | Tokenized stocks cannot be Blend collateral without a SEP-40 price. The prices are Blocksize market data, signed by Blocksize's signer service, the one that runs as a pilot for Solana and now also signs for Stellar. What is still a demo setting is said in [Status](#status) and [Known limits](#known-limits). |
-| Code quality | One contract ([`lib.rs`](contracts/guarded-feed/src/lib.rs), 12 tests), small scripts without a framework, one dependency. `cargo test`, `npm test` and CI. Every on-chain claim above is reproduced by `npm run e2e`, `npm run blend-demo` and `npm run demo-check`. |
+| Code quality | One contract ([`lib.rs`](contracts/guarded-feed/src/lib.rs), 14 tests), small scripts without a framework, one dependency. `cargo test`, `npm test` and CI. CI also builds the contract and compares its hash with the deployed one ([check it yourself](#is-the-deployed-code-this-code)). Every on-chain claim above is reproduced by `npm run e2e`, `npm run blend-demo` and `npm run demo-check`. |
 
 ## The problem
 
@@ -44,8 +44,9 @@ One Soroban contract and one small publisher.
   Ed25519 signatures itself, so anyone may deliver a message and nobody can alter one. A
   message signed for Solana is refused here, and the other way round.
 - **Guarded.** Every price passes its feed's guard before it is stored (table below). A
-  price that fails leaves the feed without a price. Blend then refuses to borrow or
-  liquidate against it: the pool fails closed instead of acting on a doubtful number.
+  price that fails is never stored: readers keep the last good one until it is five minutes
+  old, then get none. Blend then refuses to borrow or liquidate against it: the pool fails
+  closed instead of acting on a doubtful number.
 - **Paid on-chain, by subscription.** Free feeds are always published. Any other feed is
   published only while its subscription is paid in USDC: prepaid periods, renewed from an
   allowance the payer limits and can withdraw at any time. No invoice, no API key, no
@@ -83,7 +84,7 @@ flowchart LR
 | Step | it is further from the stored price than the feed allows (a tighter limit while the market is closed) |
 | Second opinion | a fresh price from another SEP-40 oracle disagrees by more than the feed allows |
 | Payment | the feed is not free and its subscription has run out |
-| Age (on read) | the stored price is older than the feed's maximum age |
+| Age | the market data behind it is older than the feed's maximum age, on arrival or when read; the last price of a closed market counts from its signature |
 
 A price that steps too far is refused until the stored price has aged out; the feed is
 then empty, and the next price starts it again. `update` returns one outcome per feed and
@@ -106,13 +107,13 @@ Payment is per feed, not per reader: a stored price is public, as SEP-40 require
 
 | Part | State |
 |---|---|
-| Contract: signature check, guard, SEP-40, subscription | Done, 12 tests |
+| Contract: signature check, guard, SEP-40, subscription | Done, 14 tests |
 | Publisher, with renewals | Done |
 | Testnet deployment, 30 feeds | Done, twice: [`testnet.json`](deployments/testnet.json) trusts the two demo signers of the Blocksize signing service; [`testnet-sim.json`](deployments/testnet-sim.json) trusts a test signer with simulated prices, for the liquidation script |
 | Blend pool priced by the feed; loan to a filled liquidation | Done on testnet |
 | Prices | Live Blocksize market data, two signatures per message, 30 of 30 feeds. The signers run with demo keys marked as test keys, which the contract refuses on the public network |
 | Demo page: subscribe or borrow with one click, no wallet | Done, [live](https://demo-production-1086166c.up.railway.app) |
-| Video | Not yet |
+| Video | Recorded, not published yet |
 
 Feeds on testnet: 24 crypto feeds and gold (PAXG) free; AAPL, NVDA, TSLA, QQQ and SPY by
 subscription, at 10 USDC per feed for a 10-minute period (demo values). Feed ids, tickers
@@ -137,11 +138,14 @@ npm run setup              # deploy the contract and configure the feeds (about 
 npm run publisher          # deliver prices every 30 s; Ctrl-C to stop
 npm run e2e                # subscribe to AAPL with a new account and read its price
 npm run blend              # a Blend pool with the contract as its oracle
-npm run blend-demo         # a loan on that pool, to liquidation
+npm run blend-demo         # a loan on that pool: a 100-times price refused, then liquidation
 npm run faucet             # shares and pool liquidity for the demo page's visitors
 npm start                  # the demo page with its own publisher, on http://localhost:8080
 npm run demo-check         # start the demo server and press both of its buttons
 ```
+
+Or all of it with one command, `npm run demo`: it deploys the contract and the pool, funds the
+demo's faucet and serves the demo page on http://localhost:8080 (about 8 minutes).
 
 The demo page needs no wallet: for each click the server creates a new testnet account,
 funds it from the public faucet and shows every transaction it sends.
@@ -154,6 +158,16 @@ service behind the committed `testnet.json` needs an API key, so its prices can 
 anyone but delivered only by our publisher. The same holds for `testnet-sim.json`, whose
 test signer's keys are ours. To keep both files as they are, give yours a name on every
 command: `DEPLOYMENT=mine npm run setup`. [`.env.example`](.env.example) lists the settings.
+
+### Is the deployed code this code?
+
+The compiler is pinned in [`rust-toolchain.toml`](rust-toolchain.toml), so the same code gives
+the same bytes on macOS and on Linux. Both lines print the same hash:
+
+```sh
+stellar contract build && shasum -a 256 target/wasm32v1-none/release/guarded_feed.wasm
+stellar contract fetch --network testnet --id $(node -p "require('./deployments/testnet.json').contract") | shasum -a 256
+```
 
 ### About the Blend pool
 
@@ -170,7 +184,8 @@ let a pool change its oracle.
   is a pilot, not a production service; the keys are marked as test keys and the contract
   refuses those on the public network.
 - The guard's limits are first settings, not tuned ones. On real data it refuses a few thin
-  crypto feeds (PENGU, MSOL) in most rounds, for a spread wider than 1 %.
+  crypto feeds (PENGU, MSOL) in some rounds, for a spread wider than 1 % or old market data.
+- The stock feeds have been watched on US trading days and evenings, not yet over a weekend.
 - The admin can change signers, quorum and prices at once. The Solana verifier puts this
   behind a timelock; this contract needs the same before mainnet.
 - A feed whose subscription lapses stops liquidations too, not only new loans. The events

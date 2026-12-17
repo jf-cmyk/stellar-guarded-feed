@@ -8,7 +8,7 @@
 import { Asset, rpc } from "@stellar/stellar-sdk";
 import assert from "node:assert/strict";
 import { newAccount, send, USDC } from "./account.mjs";
-import { invoke } from "./cli.mjs";
+import { admin, NETWORK, stellar } from "./cli.mjs";
 import { connect, round, setSimulated } from "./publisher.mjs";
 
 const UNIT = 10_000_000n;
@@ -45,7 +45,8 @@ step("lender supplied 250 USDC to the pool", (await submit(lender, [request(SUPP
 // 2. Prices arrive; the borrower receives one tokenized AAPL share from the issuer.
 await round(quiet);
 const borrower = await account([USDC, AAPLX]);
-invoke(aaplToken, "transfer", "--from", deployment.admin, "--to", borrower.address, "--amount", String(UNIT));
+stellar("contract", "invoke", "--quiet", "--id", aaplToken, "--source", admin, "--network", NETWORK, "--send=yes", "--",
+  "transfer", "--from", deployment.admin, "--to", borrower.address, "--amount", String(UNIT));
 
 // 3. Collateral in, USDC out: Blend asks the feed contract for both prices here. The loan
 // is 92 % of what one share allows (75 % of its value; a USDC debt counts 1/0.95).
@@ -60,8 +61,9 @@ setSimulated(aapl.id, start * 100);
 const [attack] = await round(quiet);
 assert.equal(attack.skipped.AAPL, "jump");
 step(`AAPL signed at 100 times its price: refused, still ${(await aaplPrice()).toFixed(2)} USD on-chain`, attack.tx);
-await assert.rejects(submit(borrower, [request(BORROW, deployment.payToken, loan)]), /#1205/); // Blend: InvalidHf
-console.log("borrower asked for the same loan again: the pool refused, the collateral is worth no more than before");
+// 40 USDC more is over the limit at the honest price, and the pool has them to lend.
+await assert.rejects(submit(borrower, [request(BORROW, deployment.payToken, 40n * UNIT)]), /#1205/); // Blend: InvalidHf
+console.log("borrower asked for 40 USDC more: the pool refused, the share is worth no more than before");
 
 // 5. The price falls, in steps the feed's guard accepts (at most 5 % a step).
 // The loan is 92 % of the limit, so it is under water once the price is 8 % down.
