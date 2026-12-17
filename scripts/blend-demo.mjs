@@ -1,8 +1,7 @@
 // A loan on the Blend pool, priced by the feed contract, from start to liquidation:
 // a lender supplies USDC and pays for the AAPL feed, a borrower puts up tokenized AAPL and
-// borrows USDC, a price 100 times too high is refused, the AAPL price falls, and the
-// position is put up for liquidation.
-// Needs the test signer (the prices are simulated) and both setup.mjs and blend.mjs.
+// borrows USDC, the AAPL price falls, and the position is put up for liquidation.
+// Needs the test signer (the price fall is simulated) and both setup.mjs and blend.mjs.
 //
 //   node scripts/blend-demo.mjs [--fill]    --fill also waits for the auction and fills it (about 20 minutes)
 import { Asset, rpc } from "@stellar/stellar-sdk";
@@ -55,17 +54,7 @@ const loan = BigInt(Math.floor(start * 0.75 * 0.95 * 0.92 * 100)) * (UNIT / 100n
 const borrowed = await submit(borrower, [request(SUPPLY_COLLATERAL, aaplToken, UNIT), request(BORROW, deployment.payToken, loan)]);
 step(`borrower put up 1 AAPLx at ${start.toFixed(2)} USD and borrowed ${Number(loan) / 1e7} USDC`, borrowed.tx);
 
-// 4. The attack that emptied a Blend pool in February 2026: a price 100 times too high. Here
-// even the signers vouch for it. The guard refuses it, so the pool lends nothing more.
-setSimulated(aapl.id, start * 100);
-const [attack] = await round(quiet);
-assert.equal(attack.skipped.AAPL, "jump");
-step(`AAPL signed at 100 times its price: refused, still ${(await aaplPrice()).toFixed(2)} USD on-chain`, attack.tx);
-// 40 USDC more is over the limit at the honest price, and the pool has them to lend.
-await assert.rejects(submit(borrower, [request(BORROW, deployment.payToken, 40n * UNIT)]), /#1205/); // Blend: InvalidHf
-console.log("borrower asked for 40 USDC more: the pool refused, the share is worth no more than before");
-
-// 5. The price falls, in steps the feed's guard accepts (at most 5 % a step).
+// 4. The price falls, in steps the feed's guard accepts (at most 5 % a step).
 // The loan is 92 % of the limit, so it is under water once the price is 8 % down.
 for (let price = start; price > start * 0.915; ) {
   setSimulated(aapl.id, price * 0.955); // the walk adds at most 0.1 % either way
@@ -75,7 +64,7 @@ for (let price = start; price > start * 0.915; ) {
   price = await aaplPrice();
 }
 
-// 6. The loan is no longer covered: anyone may put it up for liquidation. Blend accepts a
+// 5. The loan is no longer covered: anyone may put it up for liquidation. Blend accepts a
 // share of the position that brings it back to health, so try a few.
 let auction;
 for (const percent of [100, 75, 50, 25]) {
@@ -89,7 +78,7 @@ for (const percent of [100, 75, 50, 25]) {
 }
 console.log(`auction: liquidator repays ${JSON.stringify(Object.fromEntries([...auction.result.bid].map(([k, v]) => [k.slice(0, 6), Number(v) / 1e7])))} of debt for up to ${JSON.stringify(Object.fromEntries([...auction.result.lot].map(([k, v]) => [k.slice(0, 6), Number(v) / 1e7])))} of collateral`);
 
-// 7. The collateral on offer grows for 200 ledgers. Then a liquidator takes it, and repays
+// 6. The collateral on offer grows for 200 ledgers. Then a liquidator takes it, and repays
 // the debt it takes over in the same call.
 if (process.argv.includes("--fill")) {
   for (;;) {

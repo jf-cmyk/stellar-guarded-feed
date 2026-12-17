@@ -10,14 +10,13 @@
 //   QUORUM              signatures a message needs (default 2 with the test signer, else 1)
 //   PAY_TOKEN           SEP-41 token subscriptions are paid in (default: testnet USDC)
 //   PERIOD_SECS, PERIOD_PRICE   one subscription period (default 600 s, 10 units with 7 decimals)
-import { Networks } from "@stellar/stellar-sdk";
+//   DELAY_SECS          how long a change by the admin is public before it holds (default 3600)
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { USDC } from "./account.mjs";
-import { admin, file, identity, invoke, NETWORK, root, stellar, token, trust } from "./cli.mjs";
+import { admin, file, identity, NETWORK, root, stellar, token, trust } from "./cli.mjs";
+import { addFeed, build, deployFeed, feeds, payToken, references } from "./feed.mjs";
 
-const WASM = "target/wasm32v1-none/release/guarded_feed.wasm";
 const publisher = process.env.PUBLISHER_IDENTITY ?? "guarded-feed-publisher";
 const withReferences = process.argv.includes("--references");
 
@@ -29,7 +28,6 @@ if (!existsSync(env) || !readFileSync(env, "utf8").includes("STELLAR_SECRET=")) 
   appendFileSync(env, `STELLAR_SECRET=${stellar("keys", "secret", publisher)}\n`, { mode: 0o600 });
 }
 
-const { consumerId, guards, references, feeds } = JSON.parse(readFileSync(new URL("feeds.json", root), "utf8"));
 const testSigner = !process.env.SIGNER_KEYS;
 const signers = testSigner
   ? JSON.parse(execFileSync("node", ["scripts/test-signer.mjs", "keygen"], { cwd: root, encoding: "utf8" }))
@@ -43,47 +41,22 @@ for (const feed of feeds.filter((f) => f.kind === "stock")) tokens[feed.symbol] 
 // The treasury is an account: it can only receive the pay token with a trustline for it.
 if (!process.env.PAY_TOKEN) trust(`USDC:${USDC.issuer}`, admin);
 
-stellar("contract", "build");
-const config = {
-  admin: adminAddress,
-  signers,
-  quorum: Number(process.env.QUORUM ?? (testSigner ? 2 : 1)),
-  chain_id: 2,
-  consumer_id: consumerId,
-  resolution: 30,
-  token: process.env.PAY_TOKEN ?? USDC.contractId(Networks.TESTNET),
-  treasury: adminAddress,
-  period_secs: Number(process.env.PERIOD_SECS ?? 600),
-  period_price: process.env.PERIOD_PRICE ?? "100000000",
-};
-const contract = stellar(
-  "contract", "deploy", "--wasm", WASM,
-  "--source", admin, "--network", NETWORK, "--", "--config", JSON.stringify(config),
-);
-
+const wasmHash = build();
+const contract = deployFeed(signers, Number(process.env.QUORUM ?? (testSigner ? 2 : 1)));
 for (const feed of feeds) {
-  const reference = withReferences && references.feeds[feed.symbol];
-  const rules = {
-    asset: tokens[feed.symbol] ?? feed.token ? { Stellar: tokens[feed.symbol] ?? feed.token } : { Other: feed.symbol },
-    free: feed.free,
-    ...guards[feed.kind],
-    // Never more than the feed has: a price from one exchange is marked as such on-chain.
-    min_sources: Math.min(3, feed.sources),
-    references: reference
-      ? [{ oracle: references[reference[0]], asset: { Other: reference[1] }, decimals: 14, max_dev_bps: reference[2], max_age_secs: 900 }]
-      : [],
-  };
-  invoke(contract, "set_feed", "--feed_id", String(feed.id), "--feed", JSON.stringify(rules));
-  console.log(`feed ${feed.id} ${feed.symbol} set`);
+  const [oracle, symbol, max_dev_bps] = (withReferences && references.feeds[feed.symbol]) || [];
+  addFeed(contract, feed, tokens[feed.symbol], oracle && {
+    references: [{ oracle: references[oracle], asset: { Other: symbol }, decimals: 14, max_dev_bps, max_age_secs: 900 }],
+  });
 }
 
 const deployment = {
   network: NETWORK,
   contract,
-  wasmHash: createHash("sha256").update(readFileSync(new URL(WASM, root))).digest("hex"),
+  wasmHash,
   admin: adminAddress,
   publisher: publisherAddress,
-  payToken: config.token,
+  payToken,
   signers,
   testSigner,
   references: withReferences,

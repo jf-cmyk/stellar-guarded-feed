@@ -959,3 +959,21 @@ fn no_sequence_of_signed_prices_gets_past_the_limits() {
     // The runs reach both sides of the guard.
     assert!(stored > 500 && refused > 500, "{stored} {refused}");
 }
+
+/// The example of the README, against the real contract.
+#[path = "../../../examples/reader.rs"]
+#[allow(dead_code)] // its trait is only there for the client
+mod reader;
+
+#[test]
+fn another_contract_reads_a_token_price_as_the_readme_shows() {
+    let w = world();
+    let reader = reader::ReaderClient::new(&w.env, &w.env.register(reader::Reader, ()));
+    let cents = || reader.value_in_cents(&w.feed.address, &w.aapl_token, &2_5000000);
+    assert_eq!(cents(), None); // unpaid: no price
+    w.feed.subscribe(&w.payer, &AAPL, &1, &false);
+    w.update(&[entry(AAPL, 230_00000000)]);
+    assert_eq!(cents(), Some(575_00)); // 2.5 shares at 230 USD
+    w.pass(301);
+    assert_eq!(cents(), None); // too old
+}

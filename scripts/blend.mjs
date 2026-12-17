@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { admin, file, invoke, NETWORK, stellar, token } from "./cli.mjs";
+import { openPool } from "./pool.mjs";
 
 // The code of Blend's testnet deployment (pool factory CDV6RX4C…, backstop CBDVWXT4…,
 // emitter CC3WJVJI…, pool CCEBVDYM…): sha256 of what `stellar contract fetch` returns.
@@ -45,11 +46,6 @@ const comet = json(invoke(
   "--balances", JSON.stringify([String(1_000n * UNIT), String(25n * UNIT)]),
   "--swap_fee", String(3n * UNIT / 1000n),
 ));
-// A pool may lend once its backstop holds blnd^4 x usdc >= 1e25 in whole tokens: far more
-// than the first shares. 1,000 times the first deposit: 1,000,000 BLND and 25,000 USDC.
-const shares = 100n * UNIT * 1_000n;
-invoke(comet, "join_pool", "--pool_amount_out", String(shares),
-  "--max_amounts_in", JSON.stringify([String(1_100_000n * UNIT), String(27_500n * UNIT)]), "--user", adminAddress);
 
 // Backstop and pool factory name each other, so their addresses are worked out first.
 const [backstopSalt, factorySalt] = [salt(), salt()];
@@ -63,30 +59,8 @@ const factory = deploy(HASH.factory, factorySalt, "--",
 if (factory !== factoryAddress) throw new Error(`pool factory is at ${factory}, expected ${factoryAddress}`);
 invoke(emitter, "initialize", "--blnd_token", blnd, "--backstop", backstop, "--backstop_token", comet);
 
-// The pool: its oracle is the feed contract, for good. Blend does not let a pool change it.
-const pool = json(invoke(
-  factory, "deploy", "--admin", adminAddress, "--name", "Guarded Feed RWA", "--salt", salt(),
-  "--oracle", deployment.contract, "--backstop_take_rate", "1000000", "--max_positions", "4", "--min_collateral", "0",
-));
-
-// USDC to lend and borrow, tokenized stocks as collateral. Factors and the interest curve
-// are those of Blend's own testnet pool; a stock counts for 75 % of its value.
-const curve = { decimals: 7, max_util: 9500000, r_base: 5000, r_one: 300000, r_two: 1000000, r_three: 10000000, reactivity: 20, supply_cap: "170141183460469231731687303715884105727", enabled: true };
-const reserves = [
-  [deployment.payToken, { ...curve, c_factor: 9500000, l_factor: 9500000, util: 7000000 }],
-  ...Object.values(deployment.tokens).map((stock) => [stock, { ...curve, c_factor: 7500000, l_factor: 7500000, util: 5000000 }]),
-];
-reserves.forEach(([asset, metadata], index) => {
-  invoke(pool, "queue_set_reserve", "--asset", asset, "--metadata", JSON.stringify({ ...metadata, index }));
-  invoke(pool, "set_reserve", "--asset", asset);
-});
-
-// The backstop deposit that lets the pool lend, then the pool is opened.
-invoke(backstop, "deposit", "--from", adminAddress, "--pool_address", pool, "--amount", String(shares));
-invoke(pool, "set_status", "--pool_status", "0");
-const { status } = json(invoke(pool, "get_config"));
-if (status !== 0) throw new Error(`the pool is in status ${status}, not active`);
-
-deployment.blend = { pool, backstop, poolFactory: factory, emitter, comet, blnd, backstopUsdc, codeHashes: HASH };
+const stack = { backstop, poolFactory: factory, emitter, comet, blnd, backstopUsdc, codeHashes: HASH };
+const pool = openPool(stack, { name: "Guarded Feed RWA", oracle: deployment.contract, payToken: deployment.payToken, stocks: Object.values(deployment.tokens) });
+deployment.blend = { pool, ...stack };
 writeFileSync(file, JSON.stringify(deployment, null, 2) + "\n");
 console.log(`pool ${pool} is active: https://stellar.expert/explorer/testnet/contract/${pool}`);
