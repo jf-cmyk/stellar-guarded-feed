@@ -1,7 +1,7 @@
-// Starts the demo server and presses both of its buttons, on testnet: fails if a step is
+// Starts the demo server and presses its three buttons, on testnet: fails if a step is
 // missing its transaction or the feed has no price afterwards.
 //
-//   node scripts/demo-check.mjs [symbol]     (default QQQ; after setup, blend and faucet)
+//   node scripts/demo-check.mjs [symbol]     (default QQQ; after setup, blend, attack-setup and faucet)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -14,11 +14,14 @@ try {
     assert.ok(tries < 60, "the server did not start");
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  for (const [action, steps] of [["subscribe", 3], ["borrow", 4]]) {
-    const reply = await (await fetch(`${base}/api/${action}?feed=${symbol}`, { method: "POST" })).json();
-    assert.equal(reply.error, undefined);
-    assert.ok(reply.steps.length >= steps && reply.steps.every((step) => step.tx), `${action}: ${JSON.stringify(reply.steps)}`);
-    reply.steps.forEach((step) => console.log(`${step.what}\n  https://stellar.expert/explorer/testnet/tx/${step.tx}`));
+  for (const [action, least] of [["attack", 10], ["borrow", 4], ["subscribe", 3]]) {
+    const reply = await fetch(`${base}/api/${action}?feed=${symbol}`, { method: "POST" });
+    const lines = (await reply.text()).trim().split("\n").map((line) => JSON.parse(line));
+    const last = lines.pop();
+    assert.ok(last.done && lines.length >= least, `${action}: ${JSON.stringify(last)}`);
+    // Only a step the pool refuses has no transaction: it fails before it is sent.
+    assert.ok(lines.every((step) => step.tx || step.verdict === "safe"), JSON.stringify(lines));
+    lines.forEach((step) => console.log(`${step.what}${step.tx ? `\n  https://stellar.expert/explorer/testnet/tx/${step.tx}` : ""}`));
   }
   const state = await (await fetch(`${base}/api/state`)).json();
   const row = state.feeds.find((f) => f.symbol === symbol);

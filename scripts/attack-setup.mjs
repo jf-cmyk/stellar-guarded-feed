@@ -4,7 +4,7 @@
 // Writes deployments/attack.json, and the keys of two throwaway borrowers to .env.
 //
 //   node scripts/attack-setup.mjs      (after setup.mjs and blend.mjs)
-import { Keypair, Networks, Asset } from "@stellar/stellar-sdk";
+import { Asset, Keypair, Networks } from "@stellar/stellar-sdk";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { newAccount, send, USDC } from "./account.mjs";
@@ -25,9 +25,12 @@ const keypairs = saved ? saved.split(",").map((secret) => Keypair.fromSecret(sec
 if (!saved) {
   for (const keypair of keypairs) {
     await newAccount(options, { keypair, trust: [USDC, new Asset("AAPLx", admin)], usdc: 10 });
-    invoke(tokens.AAPL, "transfer", "--from", admin, "--to", keypair.publicKey(), "--amount", String(UNIT));
   }
   appendFileSync(env, `ATTACK_SECRETS=${keypairs.map((k) => k.secret()).join(",")}\n`, { mode: 0o600 });
+}
+// On every setup: a share may still be in a pool of the stage before this one.
+for (const keypair of keypairs) {
+  invoke(tokens.AAPL, "transfer", "--from", admin, "--to", keypair.publicKey(), "--amount", String(UNIT));
 }
 
 const wasmHash = build();

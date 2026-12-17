@@ -88,9 +88,12 @@ export async function round(context) {
     let renewed = false;
     if (subscription.auto_renew && Number(subscription.paid_until) <= now + Number(config.period_secs) / 4) {
       // Refused if another publisher renewed first: that must not cost this round its prices.
-      const sent = await client.renew({ feed_id: feed.id }).then((tx) => tx.signAndSend()).catch(() => null);
-      renewed = sent?.result.unwrap() ?? false;
-      if (sent) log(JSON.stringify({ renew: feed.symbol, renewed, tx: sent.getTransactionResponse?.txHash }));
+      const done = await client.renew({ feed_id: feed.id })
+        .then((tx) => tx.signAndSend())
+        .then((sent) => ({ renewed: sent.result.unwrap(), tx: sent.getTransactionResponse?.txHash }))
+        .catch(() => null);
+      renewed = done?.renewed ?? false;
+      if (done) log(JSON.stringify({ renew: feed.symbol, ...done }));
     }
     if (renewed || Number(subscription.paid_until) > now) paid.push(feed);
   }
@@ -104,7 +107,8 @@ export async function round(context) {
       key: Buffer.from(s.key, "hex"),
       signature: Buffer.from(s.signature, "hex"),
     }));
-    const sent = await (await client.update({ message: signed.message, signatures })).signAndSend();
+    // A message is worth nothing after a minute: give up on it then, so the next can go out.
+    const sent = await (await client.update({ message: signed.message, signatures }, { timeoutInSeconds: 60 })).signAndSend();
     const outcomes = sent.result.unwrap();
     const skipped = Object.fromEntries(
       batch.map((f, i) => [f.symbol, OUTCOMES[outcomes[i]]]).filter(([, outcome]) => outcome !== "stored"),

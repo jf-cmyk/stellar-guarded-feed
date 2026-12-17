@@ -12,8 +12,10 @@
     "e2e": "node scripts/e2e.mjs",
     "blend": "node scripts/blend.mjs",
     "blend-demo": "node scripts/blend-demo.mjs",
+    "attack-setup": "node scripts/attack-setup.mjs",
+    "attack": "node scripts/attack.mjs",
     "faucet": "node scripts/faucet.mjs",
-    "demo": "npm run setup && npm run blend && npm run faucet && npm start",
+    "demo": "npm run setup && npm run blend && npm run attack-setup && npm run faucet && npm start",
     "start": "node web/server.mjs",
     "demo-check": "node scripts/demo-check.mjs"
   },

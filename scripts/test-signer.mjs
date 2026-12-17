@@ -2,9 +2,7 @@
 // message (see contracts/guarded-feed/src/lib.rs) and signs it with throwaway keys. It
 // checks nothing about the prices it is given, which is the whole job of the real signers.
 //
-//   node scripts/test-signer.mjs keygen          three keys into .env, if it has none
-//   node scripts/test-signer.mjs keys            the public keys
-//   node scripts/test-signer.mjs sign '<json>'   {"chainId":2,"consumerId":40,"feeds":[{"feedId":1,"price":"6500050000000"}]}
+//   node scripts/test-signer.mjs keygen     three keys into .env, if it has none; prints the public ones
 import { createPrivateKey, createPublicKey, randomBytes, sign as edSign } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -65,24 +63,12 @@ export function loadSeeds() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command, argument] = process.argv.slice(2);
-  if (command === "keygen") {
-    try {
-      loadSeeds();
-    } catch {
-      const seeds = [0, 1, 2].map(() => randomBytes(32).toString("hex"));
-      appendFileSync(ENV_FILE, `${SEEDS}=${seeds.join(",")}\n`, { mode: 0o600 });
-    }
-    console.log(JSON.stringify(loadSeeds().map((s) => publicKey(s).toString("hex"))));
-  } else if (command === "keys") {
-    console.log(JSON.stringify(loadSeeds().map((s) => publicKey(s).toString("hex"))));
-  } else if (command === "sign") {
-    const request = JSON.parse(argument);
-    const message = buildMessage({ publishTimeUs: Date.now() * 1000, ...request });
-    const signatures = signMessage(message, loadSeeds().slice(0, request.signers ?? 2));
-    console.log(JSON.stringify({ message: message.toString("hex"), signatures }));
-  } else {
-    console.error("usage: test-signer.mjs keygen | keys | sign '<json>'");
-    process.exit(1);
+  if (process.argv[2] !== "keygen") throw new Error("usage: test-signer.mjs keygen");
+  try {
+    loadSeeds();
+  } catch {
+    const seeds = [0, 1, 2].map(() => randomBytes(32).toString("hex"));
+    appendFileSync(ENV_FILE, `${SEEDS}=${seeds.join(",")}\n`, { mode: 0o600 });
   }
+  console.log(JSON.stringify(loadSeeds().map((s) => publicKey(s).toString("hex"))));
 }
