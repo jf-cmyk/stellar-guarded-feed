@@ -140,6 +140,7 @@ fn world() -> World {
         treasury: treasury.clone(),
         period_secs: PERIOD,
         period_price: PRICE,
+        delay_secs: 0,
     };
     let feed = GuardedFeedClient::new(&env, &env.register(GuardedFeed, (config,)));
     let aapl_token = Address::generate(&env);
@@ -176,6 +177,17 @@ impl World {
         let m = message(self.env.ledger().timestamp(), entries);
         self.feed
             .update(&Bytes::from_slice(&self.env, &m), &self.signed(&m, &[0, 1]))
+    }
+
+    /// Changes a feed's guard; the tests of the delay itself set one.
+    fn set_feed(&self, feed_id: u32, feed: &Feed) {
+        self.feed.set_feed(&feed_id, feed);
+        self.feed.apply(&Target::Feed(feed_id));
+    }
+
+    fn set_config(&self, config: &Config) {
+        self.feed.set_config(config);
+        self.feed.apply(&Target::Config);
     }
 
     fn try_update(&self, m: &[u8], signers: &[usize]) -> Option<Error> {
@@ -329,7 +341,7 @@ fn a_message_for_another_chain_consumer_or_time_is_refused() {
     // Test signers never serve the public network.
     let mut config = w.feed.config();
     config.chain_id = 1;
-    w.feed.set_config(&config);
+    w.set_config(&config);
     assert_eq!(w.try_update(&with(8, 1), &[0, 1]), Some(Error::WrongChain));
 }
 
@@ -472,7 +484,7 @@ fn a_closed_market_price_needs_the_feed_to_accept_it() {
     );
     let mut gold = w.feed.feed(&GOLD).unwrap();
     gold.closed_jump_bps = 200;
-    w.feed.set_feed(&GOLD, &gold);
+    w.set_feed(GOLD, &gold);
     w.pass(1);
     assert_eq!(
         w.update(&[closed(100_00000000)]),
@@ -510,7 +522,7 @@ fn a_fresh_reference_that_disagrees_stops_the_price() {
         max_dev_bps: 200,
         max_age_secs: 600,
     });
-    w.feed.set_feed(&GOLD, &gold);
+    w.set_feed(GOLD, &gold);
     let gold = |price: i64| w.update(&[entry(GOLD, price)]);
 
     // No reference price yet: nothing to compare with.
@@ -526,7 +538,7 @@ fn a_fresh_reference_that_disagrees_stops_the_price() {
     let mut gone = broken.references.get_unchecked(0);
     gone.oracle = Address::generate(&w.env);
     broken.references.set(0, gone);
-    w.feed.set_feed(&GOLD, &broken);
+    w.set_feed(GOLD, &broken);
     w.pass(1);
     assert_eq!(gold(4_310_00000000), vec![&w.env, outcome::STORED]);
 }
@@ -701,6 +713,7 @@ fn the_configuration_is_checked() {
     bad(|c| c.quorum = 4);
     bad(|c| c.period_secs = 0);
     bad(|c| c.period_price = 0);
+    bad(|c| c.delay_secs = MAX_DELAY_SECS + 1);
     bad(|c| c.signers.push_back(c.signers.get_unchecked(0)));
 
     let btc = w.feed.feed(&BTC).unwrap();
@@ -721,4 +734,228 @@ fn the_configuration_is_checked() {
     w.feed.set_feed(&55, &guard(&w.env, w.asset("ETH"), true));
     bad(55, |_| ());
     assert_eq!(w.feed.feed_of(&w.asset("ETH")), Some(55));
+}
+
+/// A world whose admin changes take an hour.
+fn slow_world() -> World {
+    let w = world();
+    let mut config = w.feed.config();
+    config.delay_secs = 3600;
+    w.set_config(&config);
+    w
+}
+
+#[test]
+fn a_change_by_the_admin_is_public_for_the_delay_before_it_holds() {
+    let w = slow_world();
+    let before = w.feed.config();
+    let mut wider = w.feed.feed(&BTC).unwrap();
+    wider.max_jump_bps = 5_000;
+    let mut cheaper = before.clone();
+    cheaper.quorum = 1;
+    let ready_at = w.env.ledger().timestamp() + 3600;
+    assert_eq!(w.feed.set_feed(&BTC, &wider), ready_at);
+    assert_eq!(w.feed.set_config(&cheaper), ready_at);
+
+    // Waiting: readable by anyone, without effect, and not to be rushed.
+    for (target, change) in [
+        (Target::Feed(BTC), Change::Feed(wider.clone())),
+        (Target::Config, Change::Config(cheaper.clone())),
+    ] {
+        assert_eq!(w.feed.queued(&target), Some(Queued { change, ready_at }));
+    }
+    w.pass(3599);
+    for target in [Target::Feed(BTC), Target::Config] {
+        assert_eq!(w.feed.try_apply(&target), Err(Ok(Error::TooEarly)));
+    }
+    assert_eq!(w.feed.config(), before);
+    assert_eq!(w.feed.feed(&BTC).unwrap().max_jump_bps, 1_000);
+
+    w.pass(1);
+    w.feed.apply(&Target::Feed(BTC));
+    w.feed.apply(&Target::Config);
+    assert_eq!(w.feed.feed(&BTC), Some(wider));
+    assert_eq!(w.feed.config(), cheaper);
+    // Once applied, it is gone.
+    assert_eq!(
+        w.feed.try_apply(&Target::Config),
+        Err(Ok(Error::NothingQueued))
+    );
+}
+
+#[test]
+fn a_queued_change_can_be_dropped_and_a_later_one_starts_the_delay_again() {
+    let w = slow_world();
+    let mut feed = w.feed.feed(&BTC).unwrap();
+    feed.max_jump_bps = 2_000;
+    w.feed.set_feed(&BTC, &feed);
+    w.pass(3000);
+    feed.max_jump_bps = 9_000;
+    w.feed.set_feed(&BTC, &feed);
+    w.pass(600); // an hour after the first, ten minutes after the second
+    let target = Target::Feed(BTC);
+    assert_eq!(w.feed.try_apply(&target), Err(Ok(Error::TooEarly)));
+    w.feed.drop_change(&target);
+    w.pass(3600);
+    assert_eq!(w.feed.try_apply(&target), Err(Ok(Error::NothingQueued)));
+    assert_eq!(
+        w.feed.try_drop_change(&target),
+        Err(Ok(Error::NothingQueued))
+    );
+    assert_eq!(w.feed.feed(&BTC).unwrap().max_jump_bps, 1_000);
+    // A new feed has no readers yet: it holds at once.
+    w.feed.set_feed(&55, &guard(&w.env, w.asset("ETH"), true));
+    assert_eq!(w.feed.feed_of(&w.asset("ETH")), Some(55));
+}
+
+#[test]
+fn a_stolen_signer_key_is_out_at_once_and_stays_out() {
+    let w = slow_world();
+    let key = |i: usize| BytesN::from_array(&w.env, &w.keys[i].verifying_key().to_bytes());
+    // A change queued earlier still names the signer that is about to go.
+    w.feed.set_config(&w.feed.config());
+    w.feed.remove_signer(&key(0));
+    assert_eq!(w.feed.config().signers.len(), 2);
+    assert_eq!(w.feed.config().quorum, 2);
+    assert_eq!(w.feed.queued(&Target::Config), None);
+
+    let m = message(w.env.ledger().timestamp(), &[entry(BTC, 100_00000000)]);
+    assert_eq!(w.try_update(&m, &[0, 1]), Some(Error::UnknownSigner));
+    assert_eq!(w.try_update(&m, &[1, 2]), None);
+
+    // Never below the quorum: that would stop every feed.
+    assert_eq!(w.feed.try_remove_signer(&key(1)), Err(Ok(Error::Quorum)));
+    assert_eq!(
+        w.feed.try_remove_signer(&key(0)),
+        Err(Ok(Error::UnknownSigner))
+    );
+    assert_eq!(w.feed.config().signers.len(), 2);
+}
+
+#[test]
+fn only_the_admin_changes_anything() {
+    let w = slow_world();
+    w.env.set_auths(&[]); // nobody signs
+    let config = w.feed.config();
+    let feed = w.feed.feed(&BTC).unwrap();
+    assert!(w.feed.try_set_config(&config).is_err());
+    assert!(w.feed.try_set_feed(&BTC, &feed).is_err());
+    assert!(w.feed.try_set_feed(&55, &feed).is_err());
+    assert!(w.feed.try_apply(&Target::Config).is_err());
+    assert!(w.feed.try_drop_change(&Target::Config).is_err());
+    assert!(w
+        .feed
+        .try_remove_signer(&config.signers.get_unchecked(0))
+        .is_err());
+    assert_eq!(w.feed.config(), config);
+}
+
+#[test]
+fn a_message_altered_in_any_bit_or_length_is_never_accepted() {
+    let w = world();
+    let m = message(NOW, &[entry(BTC, 100_00000000)]);
+    let signatures = w.signed(&m, &[0, 1]);
+    let refused = |m: &[u8], signatures: &Vec<Signature>| {
+        let bytes = Bytes::from_slice(&w.env, m);
+        assert!(w.feed.try_update(&bytes, signatures).is_err());
+    };
+    for bit in 0..m.len() * 8 {
+        let mut altered = m.clone();
+        altered[bit / 8] ^= 1 << (bit % 8);
+        refused(&altered, &signatures);
+    }
+    for len in 0..m.len() {
+        refused(&m[..len], &signatures);
+    }
+    let mut longer = m.clone();
+    longer.extend_from_slice(&[0; FEED_LEN]);
+    refused(&longer, &signatures);
+    for bit in 0..64 * 8 {
+        let mut altered = signatures.clone();
+        let mut one = altered.get_unchecked(1);
+        let mut raw = one.signature.to_array();
+        raw[bit / 8] ^= 1 << (bit % 8);
+        one.signature = BytesN::from_array(&w.env, &raw);
+        altered.set(1, one);
+        refused(&m, &altered);
+    }
+    assert_eq!(w.feed.quote(&BTC), None);
+    // The untouched message is fine, so the refusals above were for the alterations.
+    assert_eq!(w.try_update(&m, &[0, 1]), None);
+    assert!(w.feed.quote(&BTC).is_some());
+}
+
+/// A small seeded generator (xorshift): the same runs on every machine.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+#[test]
+fn no_sequence_of_signed_prices_gets_past_the_limits() {
+    let (mut stored, mut refused) = (0, 0);
+    for seed in 1..=60u64 {
+        let w = world();
+        let rules = w.feed.feed(&BTC).unwrap();
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut market = 100_00000000i64;
+        for _ in 0..40 {
+            let longest = [400, 40, 40, 40][random.below(4) as usize];
+            w.pass(1 + random.below(longest));
+            let now = w.env.ledger().timestamp();
+            // Mostly small steps, some large, some absurd.
+            let percent = match random.below(8) {
+                0 => 60 + random.below(90),
+                1 => 10_000,
+                2 => 0,
+                _ => 92 + random.below(17),
+            };
+            let price = (market as i128 * percent as i128 / 100) as i64;
+            let oldest = if random.below(6) == 0 {
+                400_000
+            } else {
+                20_000
+            };
+            let sent = Entry {
+                status: if random.below(8) == 0 {
+                    random.below(5) as u8
+                } else {
+                    0
+                },
+                sources: if random.below(8) == 0 { 2 } else { 3 },
+                conf: price as u64 / 10_000 * random.below(120),
+                age_ms: random.below(oldest) as u32,
+                ..entry(BTC, price)
+            };
+            let before = w.feed.quote(&BTC);
+            let outcome = w.update(&[sent]).get_unchecked(0);
+            let after = w.feed.quote(&BTC);
+            if outcome != outcome::STORED {
+                refused += 1;
+                assert_eq!(after, before, "a refused price changed the feed");
+                continue;
+            }
+            stored += 1;
+            market = price;
+            let after = after.expect("a stored price can be read");
+            assert_eq!(after.price, price as i128 * 1_000_000);
+            assert!(after.price > 0 && after.status == 0);
+            assert!(after.sources >= rules.min_sources);
+            assert!(after.conf * 10_000 <= after.price * rules.max_conf_bps as i128);
+            assert!(after.time <= now && now - after.time <= rules.max_age_secs);
+            if let Some(before) = before {
+                let step = (after.price - before.price).abs();
+                assert!(step * 10_000 <= before.price * rules.max_jump_bps as i128);
+                assert!(after.publish_time_us > before.publish_time_us);
+            }
+        }
+    }
+    // The runs reach both sides of the guard.
+    assert!(stored > 500 && refused > 500, "{stored} {refused}");
 }

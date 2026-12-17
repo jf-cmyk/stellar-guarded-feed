@@ -32,6 +32,8 @@ const CHAIN_PUBNET: u32 = 1;
 /// A ledger's close time runs a little behind the signers' clocks.
 const MAX_AHEAD_SECS: u64 = 60;
 const MAX_SIGNERS: u32 = 8;
+/// A queued change must still be on the ledger when its delay is over.
+const MAX_DELAY_SECS: u64 = 14 * 86_400;
 
 /// Every price is returned with this many decimals (SEP-40 has one value per oracle).
 pub const DECIMALS: u32 = 14;
@@ -86,6 +88,10 @@ pub enum Error {
     NotDue = 12,
     /// Another payer's auto-renewal is running for the feed.
     RenewalTaken = 13,
+    /// No change is waiting for this target.
+    NothingQueued = 14,
+    /// The change is still inside its delay.
+    TooEarly = 15,
 }
 
 /// The SEP-40 asset type.
@@ -124,6 +130,8 @@ pub struct Config {
     pub period_secs: u64,
     /// Price of one period of one feed, in the token's smallest unit.
     pub period_price: i128,
+    /// How long a change by the admin is public before it can take effect.
+    pub delay_secs: u64,
 }
 
 /// A second oracle a feed's price is checked against before it is stored.
@@ -193,6 +201,30 @@ pub struct Signature {
     pub signature: BytesN<64>,
 }
 
+/// What a queued change replaces: the configuration, or the guard of one feed.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    Config,
+    Feed(u32),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Change {
+    Config(Config),
+    Feed(Feed),
+}
+
+/// A change by the admin that anyone can read before it takes effect.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Queued {
+    pub change: Change,
+    /// From this time on the admin may apply it.
+    pub ready_at: u64,
+}
+
 #[contracttype]
 enum Key {
     Config,
@@ -201,6 +233,7 @@ enum Key {
     FeedOf(Asset),
     Quote(u32),
     Subscription(u32),
+    Queued(Target),
 }
 
 #[contractevent]
@@ -240,6 +273,32 @@ pub struct Cancelled {
     pub feed_id: u32,
 }
 
+#[contractevent]
+pub struct ChangeQueued {
+    #[topic]
+    pub target: Target,
+    pub change: Change,
+    pub ready_at: u64,
+}
+
+#[contractevent]
+pub struct ChangeApplied {
+    #[topic]
+    pub target: Target,
+}
+
+#[contractevent]
+pub struct ChangeDropped {
+    #[topic]
+    pub target: Target,
+}
+
+#[contractevent]
+pub struct SignerRemoved {
+    #[topic]
+    pub signer: BytesN<32>,
+}
+
 /// The one call made to a reference oracle.
 #[contractclient(name = "ReferenceClient")]
 pub trait ReferenceOracle {
@@ -267,6 +326,7 @@ fn check_config(config: &Config) -> Result<(), Error> {
         || !(1..=signers).contains(&config.quorum)
         || config.period_secs == 0
         || config.period_price <= 0
+        || config.delay_secs > MAX_DELAY_SECS
     {
         return Err(Error::BadConfig);
     }
@@ -277,6 +337,55 @@ fn check_config(config: &Config) -> Result<(), Error> {
 fn scaled(value: i128, exponent: i8) -> Option<i128> {
     let shift = u32::try_from(DECIMALS as i32 + exponent as i32).ok()?;
     value.checked_mul(10i128.checked_pow(shift)?)
+}
+
+/// Whether the guard `feed` can take the place `feed_id`: the limits make sense, and the
+/// asset a feed answers for never changes or answers twice.
+fn check_feed(env: &Env, feed_id: u32, feed: &Feed) -> Result<(), Error> {
+    let store = env.storage().persistent();
+    let owner: Option<u32> = store.get(&Key::FeedOf(feed.asset.clone()));
+    let before: Option<Feed> = store.get(&Key::Feed(feed_id));
+    if feed.max_age_secs == 0
+        || feed.max_jump_bps == 0
+        || feed.max_conf_bps == 0
+        || feed.min_sources == 0
+        || before.is_some_and(|b| b.asset != feed.asset)
+        || owner.is_some_and(|id| id != feed_id)
+    {
+        return Err(Error::BadConfig);
+    }
+    Ok(())
+}
+
+/// Publishes a change by the admin; it replaces one already waiting for the same target.
+fn queue(env: &Env, target: Target, change: Change) -> u64 {
+    let ready_at = env.ledger().timestamp() + config(env).delay_secs;
+    let key = Key::Queued(target);
+    let store = env.storage().persistent();
+    let queued = Queued {
+        change: change.clone(),
+        ready_at,
+    };
+    store.set(&key, &queued);
+    store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
+    ChangeQueued {
+        target,
+        change,
+        ready_at,
+    }
+    .publish(env);
+    ready_at
+}
+
+fn drop_queued(env: &Env, target: Target) -> Result<(), Error> {
+    let key = Key::Queued(target);
+    let store = env.storage().persistent();
+    if !store.has(&key) {
+        return Err(Error::NothingQueued);
+    }
+    store.remove(&key);
+    ChangeDropped { target }.publish(env);
+    Ok(())
 }
 
 fn active(env: &Env, feed_id: u32, feed: &Feed, now: u64) -> bool {
@@ -399,39 +508,82 @@ impl GuardedFeed {
         env.storage().instance().set(&Key::Config, &config);
     }
 
-    // shortcut: the admin changes signers, quorum and prices at once. Before mainnet, put
-    // this behind a timelock, as the Solana verifier has it.
-    pub fn set_config(env: Env, config: Config) -> Result<(), Error> {
+    /// Queues a new configuration: signers, quorum, prices, admin and the delay itself.
+    /// Returns the time from which the admin may `apply` it.
+    pub fn set_config(env: Env, config: Config) -> Result<u64, Error> {
         self::config(&env).admin.require_auth();
         check_config(&config)?;
-        env.storage().instance().set(&Key::Config, &config);
-        Ok(())
+        Ok(queue(&env, Target::Config, Change::Config(config)))
     }
 
-    /// Adds a feed or changes its guard. The asset a feed answers for never changes.
-    pub fn set_feed(env: Env, feed_id: u32, feed: Feed) -> Result<(), Error> {
+    /// Adds a feed at once, since nobody relies on it yet, or queues a new guard for a feed
+    /// that exists. Returns the time from which the new settings hold or may be applied.
+    pub fn set_feed(env: Env, feed_id: u32, feed: Feed) -> Result<u64, Error> {
         config(&env).admin.require_auth();
+        check_feed(&env, feed_id, &feed)?;
         let store = env.storage().persistent();
-        let sane = feed.max_age_secs > 0
-            && feed.max_jump_bps > 0
-            && feed.max_conf_bps > 0
-            && feed.min_sources > 0;
-        let owner: Option<u32> = store.get(&Key::FeedOf(feed.asset.clone()));
-        let before: Option<Feed> = store.get(&Key::Feed(feed_id));
-        let same_asset = before.as_ref().is_none_or(|b| b.asset == feed.asset);
-        if !sane || !same_asset || owner.is_some_and(|id| id != feed_id) {
-            return Err(Error::BadConfig);
+        if store.has(&Key::Feed(feed_id)) {
+            return Ok(queue(&env, Target::Feed(feed_id), Change::Feed(feed)));
         }
-        if before.is_none() {
-            let mut assets = Self::assets(env.clone());
-            assets.push_back(feed.asset.clone());
-            store.set(&Key::Assets, &assets);
-            store.set(&Key::FeedOf(feed.asset.clone()), &feed_id);
-        }
+        let mut assets = Self::assets(env.clone());
+        assets.push_back(feed.asset.clone());
+        store.set(&Key::Assets, &assets);
+        store.set(&Key::FeedOf(feed.asset.clone()), &feed_id);
         store.set(&Key::Feed(feed_id), &feed);
         for key in [Key::Assets, Key::FeedOf(feed.asset), Key::Feed(feed_id)] {
             store.extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND);
         }
+        Ok(env.ledger().timestamp())
+    }
+
+    /// Puts a queued change into effect once its delay is over. Only the admin may, so a
+    /// change that was queued and forgotten is never sprung by a stranger.
+    pub fn apply(env: Env, target: Target) -> Result<(), Error> {
+        config(&env).admin.require_auth();
+        let queued = Self::queued(env.clone(), target).ok_or(Error::NothingQueued)?;
+        if env.ledger().timestamp() < queued.ready_at {
+            return Err(Error::TooEarly);
+        }
+        match (target, queued.change) {
+            (Target::Config, Change::Config(config)) => {
+                env.storage().instance().set(&Key::Config, &config);
+            }
+            (Target::Feed(feed_id), Change::Feed(feed)) => {
+                env.storage().persistent().set(&Key::Feed(feed_id), &feed);
+            }
+            _ => return Err(Error::BadConfig), // never queued
+        }
+        env.storage().persistent().remove(&Key::Queued(target));
+        ChangeApplied { target }.publish(&env);
+        Ok(())
+    }
+
+    /// Drops a queued change.
+    pub fn drop_change(env: Env, target: Target) -> Result<(), Error> {
+        config(&env).admin.require_auth();
+        drop_queued(&env, target)
+    }
+
+    /// The change waiting for a target, for anyone who wants to look before it applies.
+    pub fn queued(env: Env, target: Target) -> Option<Queued> {
+        env.storage().persistent().get(&Key::Queued(target))
+    }
+
+    /// Removes a signer at once: the one change that only takes trust away. It never lowers
+    /// the quorum, and is refused if too few signers would be left to reach it. (Then one
+    /// stolen key cannot reach the quorum either, and its replacement can wait out the
+    /// delay.) A queued configuration is dropped, as it may name the removed signer.
+    pub fn remove_signer(env: Env, signer: BytesN<32>) -> Result<(), Error> {
+        let mut config = config(&env);
+        config.admin.require_auth();
+        let index = config.signers.first_index_of(&signer);
+        config.signers.remove(index.ok_or(Error::UnknownSigner)?);
+        if config.signers.len() < config.quorum {
+            return Err(Error::Quorum);
+        }
+        env.storage().instance().set(&Key::Config, &config);
+        let _ = drop_queued(&env, Target::Config);
+        SignerRemoved { signer }.publish(&env);
         Ok(())
     }
 
