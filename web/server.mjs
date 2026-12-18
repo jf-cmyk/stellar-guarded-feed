@@ -12,6 +12,7 @@
 import { Asset, contract, Keypair, Networks, rpc } from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { byteRange } from "./range.mjs";
 import { newAccount, send as sent, USDC } from "../scripts/account.mjs";
 import { attack, connectAttack } from "../scripts/attack.mjs";
 import { connect, round } from "../scripts/publisher.mjs";
@@ -23,6 +24,7 @@ const [SUPPLY_COLLATERAL, WITHDRAW_COLLATERAL, BORROW, REPAY] = [2, 3, 4, 5]; //
 const context = await connect();
 const { client: feed, options, feeds, deployment } = context;
 const page = readFileSync(new URL("web/index.html", root));
+const files = new Map([["/demo.mp4", "video/mp4"], ["/demo.jpg", "image/jpeg"]].map(([path, type]) => [path, [type, readFileSync(new URL(`web${path}`, root))]]));
 const ledgers = new rpc.Server(options.rpcUrl);
 const simulated = deployment.testSigner;
 const faucet = process.env.DEMO_FAUCET_SECRET ? Keypair.fromSecret(process.env.DEMO_FAUCET_SECRET) : null;
@@ -197,6 +199,14 @@ async function action(request, response, work) {
 createServer(async (request, response) => {
   const pathname = request.url.split("?")[0]; // not new URL(): it throws on "//"
   if (request.method === "GET" && pathname === "/") return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page);
+  if (files.has(pathname) && ["GET", "HEAD"].includes(request.method)) {
+    const [type, bytes] = files.get(pathname);
+    const range = byteRange(request.headers.range, bytes.length);
+    if (request.headers.range && !range) return response.writeHead(416, { "content-range": `bytes */${bytes.length}` }).end();
+    const [first, last] = range ?? [0, bytes.length - 1];
+    const head = { "content-type": type, "accept-ranges": "bytes", "cache-control": "public, max-age=3600", "content-length": last - first + 1 };
+    return response.writeHead(range ? 206 : 200, range ? { ...head, "content-range": `bytes ${first}-${last}/${bytes.length}` } : head).end(bytes.subarray(first, last + 1));
+  }
   if (request.method === "GET" && pathname === "/api/state") {
     return state().then(
       (value) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...value, log, lastRound, now: Date.now() })),

@@ -8,7 +8,7 @@ price at the source; a Soroban contract verifies the signatures and answers
 feed pays for it on-chain, in USDC, per feed. A guard in the contract refuses a price that
 jumps too far, is too old or has too few sources behind it.
 
-**Live demo, no wallet needed:** [demo-production-1086166c.up.railway.app](https://demo-production-1086166c.up.railway.app)
+**Live demo, no wallet needed:** [demo-production-1086166c.up.railway.app](https://demo-production-1086166c.up.railway.app) · [video, 3 minutes](https://demo-production-1086166c.up.railway.app/demo.mp4)
 
 - **Run the attack:** two Blend pools on the same contract code get the same signed price, 100
   times too high. The one with the step limit lends nothing more; the one without it lends 600

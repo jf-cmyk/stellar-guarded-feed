@@ -67,6 +67,8 @@
   summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
   ul.log { list-style: none; margin: 8px 0 0; padding: 0; font-size: .95rem; }
   ul.log li { padding: 8px 0; border-top: 1px solid var(--rule); }
+  figure { margin: 0; align-self: center; }
+  video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; margin-bottom: 8px; }
   footer { border-top: 1px solid var(--rule); padding: 28px 0 56px; }
   @media (max-width: 760px) {
     .split { grid-template-columns: 1fr; }
@@ -81,10 +83,16 @@
 <body>
 <header><div class="wrap"><b>Guarded Feed</b><span id="links" class="small"></span><a class="small" href="https://github.com/jf-cmyk/stellar-guarded-feed">Code and README</a></div></header>
 <main>
-  <section class="first"><div class="wrap">
+  <section class="first"><div class="wrap split">
+    <div>
     <h1>Stock prices for Stellar lending pools</h1>
     <p class="lead">In February 2026 a borrower took about $10 million from a Blend pool because its oracle passed on one wrong price. Guarded Feed brings stock and ETF prices to Blend, signed at the source by their provider, Blocksize. A price that jumps too far, is too old or has too few sources behind it is not stored.</p>
     <p class="soft small">Everything here runs on Stellar testnet. You need no wallet.</p>
+    </div>
+    <figure>
+      <video controls preload="none" poster="/demo.jpg" src="/demo.mp4" aria-label="Demo video, three minutes, subtitled"></video>
+      <figcaption class="soft small">The demo in three minutes: the attack, a loan, a subscription and a liquidation. Subtitled, no sound.</figcaption>
+    </figure>
   </div></section>
 
   <section id="attack" hidden><div class="wrap">
