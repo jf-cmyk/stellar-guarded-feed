@@ -25,7 +25,7 @@ setting is said in [Status](#status).
 
 | Criterion | Where to look |
 |---|---|
-| Working product | The [live demo](https://demo-production-1086166c.up.railway.app): three buttons, each about half a minute on testnet, every transaction linked. Contracts: [feed](https://stellar.expert/explorer/testnet/contract/CA4UXKSRQJTOY2ONEAL2PKHW3DX3C7MULUY5TTMUPCAEE5QS6NXUZKEH), [Blend pool](https://stellar.expert/explorer/testnet/contract/CCVFRKIA2WQL5VBXREVXLCMCFBYMN52IJDH5ODWTIOIWJPE5DGU4VMJK). The attack, pool by pool: wrong price [refused](https://stellar.expert/explorer/testnet/tx/b1a674a9052b36b53e31431d530a647483e2d3f241c24bae0f4eada753c33521) and [stored](https://stellar.expert/explorer/testnet/tx/f6dc42050c8e67152bf51205277af5d7aecee90a9c99583fdc94ddfbe99990de), then [600 USDC lent against one share](https://stellar.expert/explorer/testnet/tx/5644a2fad61141fe28d92b34433d851f7bea2015dda7ffc89e3ee2628dbbd505) where it was stored. A loan from start to a filled liquidation, priced by the feed (simulated prices, because it needs a falling one): [borrow](https://stellar.expert/explorer/testnet/tx/@L_BORROW@), [price falls](https://stellar.expert/explorer/testnet/tx/@L_FALL@), [auction opened](https://stellar.expert/explorer/testnet/tx/@L_OPEN@), [auction filled](https://stellar.expert/explorer/testnet/tx/@L_FILL@). A subscription [paid](https://stellar.expert/explorer/testnet/tx/91506089d4483d4c53bc58a22521a7f76ebcd84fa1d2417ce415358196c832f8). |
+| Working product | The [live demo](https://demo-production-1086166c.up.railway.app): three buttons, each about half a minute on testnet, every transaction linked. Contracts: [feed](https://stellar.expert/explorer/testnet/contract/CA4UXKSRQJTOY2ONEAL2PKHW3DX3C7MULUY5TTMUPCAEE5QS6NXUZKEH), [Blend pool](https://stellar.expert/explorer/testnet/contract/CCVFRKIA2WQL5VBXREVXLCMCFBYMN52IJDH5ODWTIOIWJPE5DGU4VMJK). The attack, pool by pool: wrong price [refused](https://stellar.expert/explorer/testnet/tx/b1a674a9052b36b53e31431d530a647483e2d3f241c24bae0f4eada753c33521) and [stored](https://stellar.expert/explorer/testnet/tx/f6dc42050c8e67152bf51205277af5d7aecee90a9c99583fdc94ddfbe99990de), then [600 USDC lent against one share](https://stellar.expert/explorer/testnet/tx/5644a2fad61141fe28d92b34433d851f7bea2015dda7ffc89e3ee2628dbbd505) where it was stored. A loan from start to a filled liquidation, priced by the feed (simulated prices, because it needs a falling one): [borrow](https://stellar.expert/explorer/testnet/tx/fbde9a9fc4d6783f5c1735af055010ed9bf37055696045161d808a3a077caef5), [price falls](https://stellar.expert/explorer/testnet/tx/b0c68a680d5f10b3f18eb65c53cdade7eff4bd413dc14c3adf57ba466be9cac9), [auction opened](https://stellar.expert/explorer/testnet/tx/62acd19f7295600c69573bc334fc388ef2e0074879b00c647525f8d9d083ada7), [auction filled](https://stellar.expert/explorer/testnet/tx/8fede4f0e41acdcece2d733e513144f4d09de016c2ecdab1dfb8c3f4f990aeed). A subscription [paid](https://stellar.expert/explorer/testnet/tx/91506089d4483d4c53bc58a22521a7f76ebcd84fa1d2417ce415358196c832f8). |
 | Innovation | Stock and ETF prices signed by the company that makes them, verified inside the contract a Blend pool reads, and paid for per feed by an on-chain subscription that renews from an allowance ([how](#the-subscription)). No oracle adapter, no API key, no invoice. |
 | Market fit | [Who it is for](#who-it-is-for) and [why now](#why-now), with sources: what is on Stellar today, what is expected in 2027, and what has no SEP-40 feed. |
 | Code quality | One contract ([`lib.rs`](contracts/guarded-feed/src/lib.rs), 21 tests), small scripts without a framework, one dependency. One test runs 2,400 random signed prices against the limits, another alters a message bit by bit. Changes by the admin [wait out a public delay](#who-can-change-what). CI builds the contract and compares its hash with the deployed ones ([check it yourself](#is-the-deployed-code-this-code)). |
@@ -51,7 +51,9 @@ mainnet feed is not set yet.
   [$4.1 billion at the end of September 2026](https://stellar.org/blog/foundation-news/q3-2026-the-rail-put-to-work).
   The Blend pools that accept them hold [just above $2 million](https://www.redstone.finance/blog/from-issuance-to-markets-pricing-rwas-on-stellar/)
   (August 2026). The same source names round-the-clock pricing as a condition for being
-  accepted as collateral.
+  accepted as collateral. This feed keeps answering while the stock market is closed, with the
+  last price, marked as closed and under a tighter step limit. That is a price at any hour, not
+  a market at any hour, and a pool's limits should allow for it.
 - **Stocks are next, and not there yet.** Assets tokenized by DTC, the US securities
   depository, are [expected on Stellar in the first half of 2027](https://stellar.org/case-studies/dtcc).
   Stocks of the Russell 1000 and index ETFs are examples under consideration, not a promise.
@@ -69,7 +71,7 @@ mainnet feed is not set yet.
 
 **Next to other oracles, not instead of them.** A guard that takes the median of several
 oracles is a good answer for an asset that several oracles price, and this feed can be one of
-them. For a stock on Stellar there is no second SEP-40 source to compare with yet. So the
+them. For a stock on Stellar we know of no second SEP-40 source to compare with yet. So the
 checks here work on what a single signed message says about itself: its signers, age, sources,
 spread and distance from the last price. Where a second oracle exists, the guard can
 [ask it too](#the-guard).
